@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Pre-trade Solana filter: GET /v1/check/{mint} with X-API-Key. Exit 0 pass, 2 blocked."""
+from __future__ import annotations
+
+import argparse, json, os, sys, urllib.error, urllib.request
+from pathlib import Path
+
+BASE, MAX_SCORE, MAX_TOP10 = "https://mindthemint.com", 25, 80.0
+
+class CheckError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+def _detail(body):
+    try:
+        detail = json.loads(body).get("detail", body)
+    except json.JSONDecodeError:
+        return body.strip() or "request failed"
+    if isinstance(detail, list):
+        return "; ".join(i.get("msg") if isinstance(i, dict) else str(i) for i in detail)
+    return str(detail)
+
+def fetch_check(mint, api_key, base_url=BASE):
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/v1/check/{mint}",
+        headers={"X-API-Key": api_key, "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as res:
+            return json.loads(res.read().decode())
+    except urllib.error.HTTPError as exc:
+        raise CheckError(exc.code, _detail(exc.read().decode(errors="replace"))) from exc
+    except urllib.error.URLError as exc:
+        raise CheckError(None, f"could not reach Mind the Mint: {exc.reason}") from exc
+
+def evaluate(payload, max_risk_score=MAX_SCORE, block_mint=True, block_freeze=True, max_top10_pct=MAX_TOP10):
+    h = payload.get("heuristics") or {}
+    score, mint_a, freeze_a = int(payload["risk_score"]), h.get("mint_authority_active"), h.get("freeze_authority_active")
+    top10 = None if h.get("top10_holder_pct") is None else float(h["top10_holder_pct"])
+    reasons = []
+    if score >= max_risk_score:
+        reasons.append(f"risk_score {score} is at or above max {max_risk_score}")
+    if block_mint and mint_a is True:
+        reasons.append("mint authority is active")
+    if block_freeze and freeze_a is True:
+        reasons.append("freeze authority is active")
+    if top10 is not None and top10 > max_top10_pct:
+        reasons.append(f"top10_holder_pct {top10:.2f} exceeds max {max_top10_pct:g}")
+    pay = payload.get("payment") or {}
+    return {
+        "passed": not reasons, "reasons": reasons, "mint": payload.get("mint"),
+        "symbol": payload.get("symbol"), "name": payload.get("name"), "risk_score": score,
+        "risk_level": payload.get("risk_level"), "mint_authority_active": mint_a,
+        "freeze_authority_active": freeze_a, "top10_holder_pct": top10,
+        "credits_remaining": pay.get("credits_remaining"), "summary": payload.get("summary"),
+    }
+
+def format_decision(d, max_risk_score=MAX_SCORE, max_top10_pct=MAX_TOP10):
+    def auth(v):
+        return "active" if v is True else "inactive" if v is False else "unknown"
+    label = (d.get("symbol") or d.get("name") or "token").strip()
+    top = "unknown" if d["top10_holder_pct"] is None else f"{d['top10_holder_pct']:.2f}"
+    lines = [
+        f"{'PASS' if d['passed'] else 'BLOCKED'}  {label} ({d.get('mint')})",
+        f"  risk_score        {d['risk_score']} {d.get('risk_level') or ''}  (block at {max_risk_score}+)",
+        f"  mint_authority    {auth(d['mint_authority_active'])}",
+        f"  freeze_authority  {auth(d['freeze_authority_active'])}",
+        f"  top10_holder_pct  {top}  (max {max_top10_pct:g})",
+    ]
+    if d.get("credits_remaining") is not None:
+        lines.append(f"  credits_remaining {d['credits_remaining']}")
+    if d["reasons"]:
+        lines += ["  reasons:"] + [f"    - {r}" for r in d["reasons"]]
+    if d.get("summary"):
+        lines.append(f"  summary: {d['summary']}")
+    return "\n".join(lines)
+
+def _env_bool(name, default):
+    raw = os.environ.get(name)
+    return default if not (raw or "").strip() else raw.strip().lower() in {"1", "true", "yes", "on"}
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Pre-trade filter for GET https://mindthemint.com/v1/check/{mint}")
+    p.add_argument("mint", nargs="?")
+    p.add_argument("--max-risk-score", type=int, default=int(os.environ.get("MINDTHEMINT_MAX_RISK_SCORE") or MAX_SCORE))
+    p.add_argument("--max-top10-pct", type=float, default=float(os.environ.get("MINDTHEMINT_MAX_TOP10_PCT") or MAX_TOP10))
+    p.add_argument("--allow-mint-authority", action="store_true", default=not _env_bool("MINDTHEMINT_BLOCK_MINT_AUTHORITY", True))
+    p.add_argument("--allow-freeze-authority", action="store_true", default=not _env_bool("MINDTHEMINT_BLOCK_FREEZE_AUTHORITY", True))
+    p.add_argument("--base-url", default=os.environ.get("MINDTHEMINT_BASE_URL") or BASE)
+    p.add_argument("--fixture", help="Saved check JSON (dry run, no API call)")
+    a = p.parse_args(argv)
+    if a.fixture:
+        payload = json.loads(Path(a.fixture).read_text())
+    else:
+        key = (os.environ.get("MINDTHEMINT_API_KEY") or "").strip()
+        if not a.mint or not key:
+            print("error: missing MINDTHEMINT_API_KEY. Get a free 100-check trial key at "
+                  "https://mindthemint.com/docs (POST /v1/trial-key) or inside a web check on "
+                  "https://mindthemint.com." if not key else "error: mint is required unless --fixture is set",
+                  file=sys.stderr)
+            return 1
+        try:
+            payload = fetch_check(a.mint, key, base_url=a.base_url)
+        except CheckError as exc:
+            hint = ""
+            if exc.status in {401, 402}:
+                hint = " Check MINDTHEMINT_API_KEY, or get a free trial key at https://mindthemint.com/docs."
+            elif exc.status == 429:
+                hint = " The API asked you to slow down. Retry in a little while."
+            status = f"HTTP {exc.status} " if exc.status is not None else ""
+            print(f"error: {status}{exc.message}{hint}", file=sys.stderr)
+            return 1
+    d = evaluate(payload, a.max_risk_score, not a.allow_mint_authority, not a.allow_freeze_authority, a.max_top10_pct)
+    print(format_decision(d, a.max_risk_score, a.max_top10_pct))
+    return 0 if d["passed"] else 2
+
+if __name__ == "__main__":
+    sys.exit(main())

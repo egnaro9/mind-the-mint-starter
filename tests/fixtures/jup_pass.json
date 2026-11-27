@@ -1,0 +1,121 @@
+{
+  "mint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+  "symbol": "JUP",
+  "name": "Jupiter",
+  "risk_score": 23,
+  "risk_level": "low",
+  "score_interpretation": "0 = fewer on-chain/market risk signals, 100 = more risk signals. This is a heuristic screen, not financial advice and not a buy signal.",
+  "flags": [
+    {
+      "code": "MINT_AUTHORITY_REVOKED",
+      "severity": "info",
+      "points": 0,
+      "detail": "Mint authority is null; supply cannot be increased via the mint authority."
+    },
+    {
+      "code": "FREEZE_AUTHORITY_REVOKED",
+      "severity": "info",
+      "points": 0,
+      "detail": "Freeze authority is null; holders cannot be frozen via the freeze authority."
+    },
+    {
+      "code": "TOP10_HOLDER_CONCENTRATION",
+      "severity": "high",
+      "points": 8,
+      "detail": "Top 10 non-pool wallets hold 64.61% of reported supply. Identified pool, bonding-curve, and LP accounts are excluded. High concentration lets a few wallets dump or control liquidity."
+    },
+    {
+      "code": "LIQUIDITY_USD",
+      "severity": "info",
+      "points": 0,
+      "detail": "Aggregated USD liquidity across 30 trading pair(s) in public market data is about $3,542,158. The pair list can be capped, so this can be a lower bound."
+    },
+    {
+      "code": "PRIMARY_PAIR_AGE",
+      "severity": "info",
+      "points": 0,
+      "detail": "Primary (highest-liquidity) pair is about 24744.19 hours old. Very new pairs have little trading history and are easier to rug."
+    },
+    {
+      "code": "LP_LOCK_UNKNOWN",
+      "severity": "info",
+      "points": 0,
+      "detail": "LP lock/burn status could not be determined from free sources used in this check."
+    },
+    {
+      "code": "SPLIT_OR_BUNDLED_SUPPLY",
+      "severity": "high",
+      "points": 15,
+      "detail": "Top holders look like one entity split across wallets. Similar balances, shared funding, or bundled activity at launch were found. Signals: near_identical_balances."
+    }
+  ],
+  "heuristics": {
+    "mint_authority_active": false,
+    "freeze_authority_active": false,
+    "top10_holder_pct": 64.61111522508793,
+    "pool_or_curve_pct": 0.0,
+    "liquidity_usd": 3542157.6799999997,
+    "pair_age_hours": 24744.18534056593,
+    "lp_locked_pct": null,
+    "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "dangerous_extensions": []
+  },
+  "data": {
+    "mint_authority": null,
+    "freeze_authority": null,
+    "supply_raw": "6861485609826921",
+    "supply_ui": "6861485609.826921",
+    "decimals": 6,
+    "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "extensions": [],
+    "top10_holder_pct": 64.61111522508793,
+    "top10_including_pools_pct": 64.61111522508793,
+    "pool_or_curve_pct": 0.0,
+    "pool_or_curve_label": null,
+    "concentration_basis": "non_pool_vs_total_supply",
+    "holders_source": "solana_rpc_getTokenLargestAccounts",
+    "holders_error": null,
+    "liquidity_usd": 3542157.6799999997,
+    "pair_count": 30,
+    "pair_age_hours": 24744.18534056593,
+    "price_usd": 0.2429,
+    "lp_locked_pct": null
+  },
+  "sources": {
+    "solana_rpc": "ok",
+    "market_data": "ok",
+    "holder_data": "ok"
+  },
+  "checked_at": "2026-11-27T15:11:07.998566+00:00",
+  "payment": {
+    "gating": "key",
+    "charged": true,
+    "credits_remaining": 99,
+    "trial": true,
+    "credits_expire_at": null,
+    "plan": null
+  },
+  "summary": "Top holders look like one entity split across wallets accounting for 64.61% of supply, and top 10 holders control 64.61%. Mint and freeze authorities are inactive, liquidity is 3.54 million USD, and pair age is 24744.19 hours. This is not a buy signal. The score does not cover the team, social channels, off-chain custody, or later changes to the mint.",
+  "summary_source": "ai",
+  "holder_clustering": {
+    "status": "bundled",
+    "warning": "Top holders look like one entity split across wallets. Similar balances, shared funding, or bundled activity at launch were found.",
+    "signals": [
+      "near_identical_balances"
+    ],
+    "evidence": {
+      "holder_count": 20,
+      "non_lp_count": 20,
+      "nonzero_wallet_count": 20,
+      "similar_balance_groups": 2,
+      "largest_similar_group": 2
+    }
+  },
+  "score_history": {
+    "previous_score": 30,
+    "previous_risk_level": "medium",
+    "previous_checked_at": "2026-11-22T15:24:17.850045+00:00",
+    "change": -7,
+    "change_summary": "was 30 four days ago, now 23"
+  }
+}

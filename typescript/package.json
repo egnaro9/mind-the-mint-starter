@@ -1,0 +1,14 @@
+{
+  "name": "mind-the-mint-starter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pre-trade Solana token filter using the Mind the Mint API",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "check": "node --experimental-strip-types checkToken.ts"
+  }
+}

@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Unit tests for the Mind the Mint pre-trade filter, using live API response shapes."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python"))
+
+import check_token as ct  # noqa: E402
+
+JUP = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+FIXTURE = ROOT / "tests" / "fixtures" / "jup_pass.json"
+SCORE_INTERPRETATION = (
+    "0 = fewer on-chain/market risk signals, 100 = more risk signals. "
+    "This is a heuristic screen, not financial advice and not a buy signal."
+)
+
+
+def sample(**overrides):
+    """A CheckResponse-shaped body, matching live GET /v1/check/{mint} JSON."""
+    body = {
+        "mint": JUP,
+        "symbol": "JUP",
+        "name": "Jupiter",
+        "risk_score": 23,
+        "risk_level": "low",
+        "score_interpretation": SCORE_INTERPRETATION,
+        "flags": [
+            {
+                "code": "MINT_AUTHORITY_REVOKED",
+                "severity": "info",
+                "points": 0,
+                "detail": "Mint authority is null; supply cannot be increased via the mint authority.",
+            },
+            {
+                "code": "FREEZE_AUTHORITY_REVOKED",
+                "severity": "info",
+                "points": 0,
+                "detail": "Freeze authority is null; holders cannot be frozen via the freeze authority.",
+            },
+        ],
+        "heuristics": {
+            "mint_authority_active": False,
+            "freeze_authority_active": False,
+            "top10_holder_pct": 64.61111522508793,
+            "pool_or_curve_pct": 0.0,
+            "liquidity_usd": 3542157.68,
+            "pair_age_hours": 24744.18534056593,
+            "lp_locked_pct": None,
+            "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "dangerous_extensions": [],
+        },
+        "data": {
+            "mint_authority": None,
+            "freeze_authority": None,
+            "supply_raw": "6861485609826921",
+            "decimals": 6,
+            "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "top10_holder_pct": 64.61111522508793,
+            "liquidity_usd": 3542157.68,
+        },
+        "sources": {"solana_rpc": "ok", "market_data": "ok", "holder_data": "ok"},
+        "checked_at": "2026-11-27T15:11:07.998566+00:00",
+        "payment": {
+            "gating": "key",
+            "charged": True,
+            "credits_remaining": 99,
+            "trial": True,
+            "credits_expire_at": None,
+            "plan": None,
+        },
+        "summary": "Mint and freeze authorities are inactive. This is not a buy signal.",
+        "summary_source": "ai",
+        "holder_clustering": {"status": "bundled", "signals": ["near_identical_balances"]},
+        "score_history": {"previous_score": 30, "change": -7},
+    }
+    for key, value in overrides.items():
+        if key in {"heuristics", "data", "payment", "sources"} and isinstance(value, dict):
+            merged = dict(body[key])
+            merged.update(value)
+            body[key] = merged
+        else:
+            body[key] = value
+    return body
+
+
+def _clean_env(**extra):
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("MINDTHEMINT_")
+    }
+    env.update(extra)
+    return env
+
+
+class FakeResponse:
+    def __init__(self, body: bytes, status: int = 200) -> None:
+        self._body = body
+        self.status = status
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args) -> bool:
+        return False
+
+
+def urlopen_ok(payload):
+    body = json.dumps(payload).encode()
+
+    def opener(req, timeout=None):
+        return FakeResponse(body)
+
+    return opener
+
+
+def urlopen_http(status: int, payload):
+    raw = json.dumps(payload).encode()
+
+    def opener(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, status, "error", None, io.BytesIO(raw))
+
+    return opener
+
+
+class EvaluateTests(unittest.TestCase):
+    def test_clean_pass(self):
+        decision = ct.evaluate(sample())
+        self.assertTrue(decision["passed"])
+        self.assertEqual(decision["reasons"], [])
+        self.assertEqual(decision["risk_score"], 23)
+        self.assertEqual(decision["credits_remaining"], 99)
+
+    def test_high_risk_score_block(self):
+        decision = ct.evaluate(sample(risk_score=72, risk_level="high"))
+        self.assertFalse(decision["passed"])
+        self.assertTrue(any("risk_score 72" in r for r in decision["reasons"]))
+
+    def test_active_mint_authority_block(self):
+        decision = ct.evaluate(sample(heuristics={"mint_authority_active": True}))
+        self.assertFalse(decision["passed"])
+        self.assertIn("mint authority is active", decision["reasons"])
+
+    def test_active_freeze_authority_block(self):
+        decision = ct.evaluate(sample(heuristics={"freeze_authority_active": True}))
+        self.assertFalse(decision["passed"])
+        self.assertIn("freeze authority is active", decision["reasons"])
+
+    def test_top10_concentration_block(self):
+        decision = ct.evaluate(sample(heuristics={"top10_holder_pct": 91.2}))
+        self.assertFalse(decision["passed"])
+        self.assertTrue(any("top10_holder_pct" in r for r in decision["reasons"]))
+
+    def test_score_at_threshold_is_blocked(self):
+        decision = ct.evaluate(sample(risk_score=25), max_risk_score=25)
+        self.assertFalse(decision["passed"])
+
+    def test_allow_flags_skip_authority_blocks(self):
+        payload = sample(heuristics={"mint_authority_active": True, "freeze_authority_active": True})
+        decision = ct.evaluate(payload, block_mint=False, block_freeze=False)
+        self.assertTrue(decision["passed"])
+
+
+class FetchAndCliTests(unittest.TestCase):
+    def test_fetch_sends_x_api_key_and_path(self):
+        captured = {}
+        payload = sample()
+
+        def opener(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["timeout"] = timeout
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            return FakeResponse(json.dumps(payload).encode())
+
+        with mock.patch("urllib.request.urlopen", opener):
+            body = ct.fetch_check(JUP, "test-key-not-real")
+        self.assertEqual(captured["url"], f"https://mindthemint.com/v1/check/{JUP}")
+        self.assertEqual(captured["headers"].get("x-api-key"), "test-key-not-real")
+        self.assertEqual(body["risk_score"], 23)
+        self.assertIn("heuristics", body)
+        self.assertIn("mint_authority_active", body["heuristics"])
+
+    def test_missing_api_key_error(self):
+        with mock.patch.dict(os.environ, _clean_env(), clear=True):
+            with mock.patch("sys.stderr", new=io.StringIO()):
+                code = ct.main([JUP])
+        self.assertEqual(code, 1)
+
+    def test_missing_api_key_message(self):
+        with mock.patch.dict(os.environ, _clean_env(), clear=True):
+            with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                ct.main([JUP])
+        text = err.getvalue()
+        self.assertIn("missing MINDTHEMINT_API_KEY", text)
+        self.assertIn("https://mindthemint.com/docs", text)
+        self.assertIn("POST /v1/trial-key", text)
+
+    def test_http_401_handling(self):
+        # Live /v1/credits returns 401 {"detail":"X-API-Key header required."}
+        # The filter treats 401 on /v1/check the same way.
+        opener = urlopen_http(401, {"detail": "X-API-Key header required."})
+        with mock.patch("urllib.request.urlopen", opener):
+            with self.assertRaises(ct.CheckError) as ctx:
+                ct.fetch_check(JUP, "test-key-not-real")
+        self.assertEqual(ctx.exception.status, 401)
+        self.assertEqual(ctx.exception.message, "X-API-Key header required.")
+
+        with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
+            with mock.patch("urllib.request.urlopen", opener):
+                with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                    code = ct.main([JUP])
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 401", err.getvalue())
+        self.assertIn("X-API-Key header required.", err.getvalue())
+
+    def test_http_429_handling(self):
+        opener = urlopen_http(429, {
+            "detail": "You are checking a lot right now. Please slow down and try again in a little while. Website checks stay free."
+        })
+        with mock.patch("urllib.request.urlopen", opener):
+            with self.assertRaises(ct.CheckError) as ctx:
+                ct.fetch_check(JUP, "test-key-not-real")
+        self.assertEqual(ctx.exception.status, 429)
+        self.assertIn("slow down", ctx.exception.message)
+
+        with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
+            with mock.patch("urllib.request.urlopen", opener):
+                with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                    code = ct.main([JUP])
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 429", err.getvalue())
+        self.assertIn("slow down", err.getvalue())
+
+    def test_http_402_on_check_without_valid_key(self):
+        # Live GET /v1/check/{mint} returns 402 for a missing or unknown key, not 401.
+        opener = urlopen_http(402, {
+            "detail": "Unknown API key. The API requires a prepaid API key with credits."
+        })
+        with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
+            with mock.patch("urllib.request.urlopen", opener):
+                with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                    code = ct.main([JUP])
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 402", err.getvalue())
+        self.assertIn("Unknown API key", err.getvalue())
+
+    def test_cli_pass_and_block_with_mocked_http(self):
+        with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
+            with mock.patch("urllib.request.urlopen", urlopen_ok(sample())):
+                with mock.patch("sys.stdout", new=io.StringIO()) as out:
+                    code = ct.main([JUP])
+        self.assertEqual(code, 0)
+        self.assertIn("PASS", out.getvalue())
+        self.assertIn("23", out.getvalue())
+
+        with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
+            with mock.patch("urllib.request.urlopen", urlopen_ok(sample(risk_score=88, risk_level="critical"))):
+                with mock.patch("sys.stdout", new=io.StringIO()) as out:
+                    code = ct.main([JUP])
+        self.assertEqual(code, 2)
+        self.assertIn("BLOCKED", out.getvalue())
+
+    def test_fixture_dry_run_pass(self):
+        with mock.patch.dict(os.environ, _clean_env(), clear=True):
+            with mock.patch("sys.stdout", new=io.StringIO()) as out:
+                code = ct.main(["--fixture", str(FIXTURE)])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("PASS", text)
+        self.assertIn("JUP", text)
+        self.assertIn("23", text)
+
+    def test_live_fixture_matches_expected_schema_keys(self):
+        payload = json.loads(FIXTURE.read_text())
+        for key in (
+            "mint", "symbol", "name", "risk_score", "risk_level", "score_interpretation",
+            "flags", "heuristics", "data", "sources", "checked_at", "payment", "summary",
+        ):
+            self.assertIn(key, payload)
+        for key in (
+            "mint_authority_active", "freeze_authority_active", "top10_holder_pct",
+            "liquidity_usd", "pair_age_hours", "lp_locked_pct", "token_program",
+            "dangerous_extensions",
+        ):
+            self.assertIn(key, payload["heuristics"])
+        flag = payload["flags"][0]
+        self.assertEqual(set(flag), {"code", "severity", "points", "detail"})
+
+
+if __name__ == "__main__":
+    unittest.main()
