@@ -12,6 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+# Offline guard: a request that escapes a mock goes to a dead proxy, never to the live API.
+os.environ.update(HTTPS_PROXY="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9", NO_PROXY="127.0.0.1,localhost")
 sys.path.insert(0, str(ROOT / "python"))
 
 import check_token as ct  # noqa: E402
@@ -96,7 +98,7 @@ def _clean_env(**extra):
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("MINDTHEMINT_")
+        if not key.startswith("MINDTHEMINT_") and key != "MTM_API_KEY"
     }
     env.update(extra)
     return env
@@ -184,7 +186,7 @@ class FetchAndCliTests(unittest.TestCase):
             captured["headers"] = {k.lower(): v for k, v in req.header_items()}
             return FakeResponse(json.dumps(payload).encode())
 
-        with mock.patch("urllib.request.urlopen", opener):
+        with mock.patch.object(ct, "_urlopen", opener):
             body = ct.fetch_check(JUP, "test-key-not-real")
         self.assertEqual(captured["url"], f"https://mindthemint.com/v1/check/{JUP}")
         self.assertEqual(captured["headers"].get("x-api-key"), "test-key-not-real")
@@ -199,7 +201,7 @@ class FetchAndCliTests(unittest.TestCase):
             captured["headers"] = {k.lower(): v for k, v in req.header_items()}
             return FakeResponse(json.dumps(sample()).encode())
 
-        with mock.patch("urllib.request.urlopen", opener):
+        with mock.patch.object(ct, "_urlopen", opener):
             ct.fetch_check(JUP, **kw)
         return captured["headers"]
 
@@ -238,7 +240,7 @@ class FetchAndCliTests(unittest.TestCase):
             with mock.patch("sys.stderr", new=io.StringIO()) as err:
                 ct.main([JUP])
         text = err.getvalue()
-        self.assertIn("missing MINDTHEMINT_API_KEY", text)
+        self.assertIn("missing MTM_API_KEY", text)
         self.assertIn("https://mindthemint.com/docs", text)
         self.assertIn("POST /v1/trial-key", text)
 
@@ -246,14 +248,14 @@ class FetchAndCliTests(unittest.TestCase):
         # Live /v1/credits returns 401 {"detail":"X-API-Key header required."}
         # The filter treats 401 on /v1/check the same way.
         opener = urlopen_http(401, {"detail": "X-API-Key header required."})
-        with mock.patch("urllib.request.urlopen", opener):
+        with mock.patch.object(ct, "_urlopen", opener):
             with self.assertRaises(ct.CheckError) as ctx:
                 ct.fetch_check(JUP, "test-key-not-real")
         self.assertEqual(ctx.exception.status, 401)
         self.assertEqual(ctx.exception.message, "X-API-Key header required.")
 
         with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
-            with mock.patch("urllib.request.urlopen", opener):
+            with mock.patch.object(ct, "_urlopen", opener):
                 with mock.patch("sys.stderr", new=io.StringIO()) as err:
                     code = ct.main([JUP])
         self.assertEqual(code, 1)
@@ -264,14 +266,14 @@ class FetchAndCliTests(unittest.TestCase):
         opener = urlopen_http(429, {
             "detail": "You are checking a lot right now. Please slow down and try again in a little while. Website checks stay free."
         })
-        with mock.patch("urllib.request.urlopen", opener):
+        with mock.patch.object(ct, "_urlopen", opener):
             with self.assertRaises(ct.CheckError) as ctx:
                 ct.fetch_check(JUP, "test-key-not-real")
         self.assertEqual(ctx.exception.status, 429)
         self.assertIn("slow down", ctx.exception.message)
 
         with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
-            with mock.patch("urllib.request.urlopen", opener):
+            with mock.patch.object(ct, "_urlopen", opener):
                 with mock.patch("sys.stderr", new=io.StringIO()) as err:
                     code = ct.main([JUP])
         self.assertEqual(code, 1)
@@ -282,7 +284,7 @@ class FetchAndCliTests(unittest.TestCase):
         # Live GET /v1/check/{mint} returns 402 when no key is sent and no integration name.
         opener = urlopen_http(402, {"detail": "The API requires a prepaid API key with credits."})
         with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_INTEGRATION="my-bot"), clear=True):
-            with mock.patch("urllib.request.urlopen", opener):
+            with mock.patch.object(ct, "_urlopen", opener):
                 with mock.patch("sys.stderr", new=io.StringIO()) as err:
                     code = ct.main([JUP])
         self.assertEqual(code, 1)
@@ -292,7 +294,7 @@ class FetchAndCliTests(unittest.TestCase):
         # Live GET /v1/check/{mint} returns 401 for an unknown key (critic L12), not 402.
         opener = urlopen_http(401, {"detail": "Unknown API key."})
         with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
-            with mock.patch("urllib.request.urlopen", opener):
+            with mock.patch.object(ct, "_urlopen", opener):
                 with mock.patch("sys.stderr", new=io.StringIO()) as err:
                     code = ct.main([JUP])
         self.assertEqual(code, 1)
@@ -302,7 +304,7 @@ class FetchAndCliTests(unittest.TestCase):
     def _cli(self, payload, **env):
         env = _clean_env(**(env or {"MINDTHEMINT_INTEGRATION": "my-bot"}))
         with mock.patch.dict(os.environ, env, clear=True):
-            with mock.patch("urllib.request.urlopen", urlopen_ok(payload)):
+            with mock.patch.object(ct, "_urlopen", urlopen_ok(payload)):
                 with mock.patch("sys.stdout", new=io.StringIO()) as out, mock.patch("sys.stderr", new=io.StringIO()) as err:
                     code = ct.main([JUP])
         return code, out.getvalue(), err.getvalue()
@@ -341,7 +343,7 @@ class FetchAndCliTests(unittest.TestCase):
         opener = urlopen_http(429, {"detail": "Free tier: daily cap reached.", "error": "free_tier_capped", "cap": "global_day"},
                               headers={"X-MTM-Free-Tier": "capped", "Retry-After": "60"})
         with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_INTEGRATION="my-bot"), clear=True):
-            with mock.patch("urllib.request.urlopen", opener):
+            with mock.patch.object(ct, "_urlopen", opener):
                 with mock.patch("sys.stderr", new=io.StringIO()) as err:
                     code = ct.main([JUP])
         self.assertEqual(code, 1)
@@ -349,8 +351,8 @@ class FetchAndCliTests(unittest.TestCase):
         self.assertIn("Do not trade unchecked", err.getvalue())
 
     def test_cli_pass_and_block_with_mocked_http(self):
-        with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
-            with mock.patch("urllib.request.urlopen", urlopen_ok(sample())):
+        with mock.patch.dict(os.environ, _clean_env(MTM_API_KEY="test-key-not-real"), clear=True):
+            with mock.patch.object(ct, "_urlopen", urlopen_ok(sample())):
                 with mock.patch("sys.stdout", new=io.StringIO()) as out:
                     code = ct.main([JUP])
         self.assertEqual(code, 0)
@@ -358,7 +360,7 @@ class FetchAndCliTests(unittest.TestCase):
         self.assertIn("23", out.getvalue())
 
         with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
-            with mock.patch("urllib.request.urlopen", urlopen_ok(sample(risk_score=88, risk_level="critical"))):
+            with mock.patch.object(ct, "_urlopen", urlopen_ok(sample(risk_score=88, risk_level="critical"))):
                 with mock.patch("sys.stdout", new=io.StringIO()) as out:
                     code = ct.main([JUP])
         self.assertEqual(code, 2)
@@ -390,6 +392,83 @@ class FetchAndCliTests(unittest.TestCase):
         flag = payload["flags"][0]
         self.assertEqual(set(flag), {"code", "severity", "points", "detail"})
 
+
+
+PARITY = json.loads((ROOT / "tests" / "fixtures" / "parity_corpus.json").read_text())
+
+
+class CriticRound2Tests(unittest.TestCase):
+    def test_n1_n5_shared_incomplete_rule(self):
+        """Same corpus and verdicts as the pre-buy module and gate.py."""
+        for case in PARITY:
+            with self.subTest(case["name"]):
+                if case["expect"] == "complete":
+                    ct.evaluate(case["body"], 101, False, False, 101.0)
+                else:
+                    with self.assertRaises(ct.CheckError):
+                        ct.evaluate(case["body"], 101, False, False, 101.0)
+
+    def test_n1_fresh_pumpfun_own_holders_passes(self):
+        body = PARITY[0]["body"]
+        self.assertEqual(body["sources"]["holder_data"], "http_400")
+        self.assertTrue(ct.evaluate(body, 60, True, True, 101.0)["passed"])
+
+    def test_n5_redirect_refused(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Redir(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:9/v1/check/x")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), Redir)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(ct.CheckError) as ctx:
+                ct.fetch_check(JUP, "", base_url=f"http://127.0.0.1:{srv.server_port}", integration="my-bot")
+            self.assertIn("redirect", ctx.exception.message)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_n5_strict_base_url(self):
+        for bad in ["http://evil.example", "https://u@mtm.invalid", "https://mtm.invalid/x", "https://mtm.invalid?x=1",
+                    "file:///etc/passwd", "https://mtm.invalid#f", "ftp://mtm.invalid", "https://mtm.invalid:99999"]:
+            with self.subTest(bad), mock.patch.object(ct, "_urlopen", side_effect=AssertionError("no request")):
+                with self.assertRaises(ct.CheckError) as ctx:
+                    ct.fetch_check(JUP, "k", base_url=bad)
+                self.assertIn("base_url", ctx.exception.message)
+        self.assertEqual(ct.check_base_url("https://mindthemint.com/"), "https://mindthemint.com")
+        self.assertEqual(ct.check_base_url("http://127.0.0.1:8080"), "http://127.0.0.1:8080")
+
+    def test_n5_evaluate_raises_checkerror_only(self):
+        for over in ({"heuristics": {"mint_authority_active": False, "freeze_authority_active": False, "top10_holder_pct": "abc"}},
+                     {"heuristics": {"mint_authority_active": False, "freeze_authority_active": False, "top10_holder_pct": float("nan")}},
+                     {"payment": "x"}):
+            with self.subTest(over):
+                with self.assertRaises(ct.CheckError):
+                    ct.evaluate(sample(**over))
+        with self.assertRaises(ct.CheckError):
+            ct.evaluate(["not", "a", "dict"])
+
+    def test_n9_mtm_api_key_is_read(self):
+        seen = {}
+
+        def fake_fetch(mint, key, base_url=ct.BASE, integration=None):
+            seen["key"] = key
+            return sample()
+
+        for name in ("MTM_API_KEY", "MINDTHEMINT_API_KEY"):
+            with self.subTest(name), mock.patch.dict(os.environ, _clean_env(**{name: "test-key-not-real"}), clear=True), \
+                    mock.patch.object(ct, "fetch_check", fake_fetch), mock.patch("sys.stdout", new=io.StringIO()):
+                self.assertEqual(ct.main([JUP]), 0)
+                self.assertEqual(seen["key"], "test-key-not-real")
 
 if __name__ == "__main__":
     unittest.main()

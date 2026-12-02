@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { evaluate, fetchCheck, CheckError } from "../typescript/checkToken.ts";
+import { evaluate, fetchCheck, CheckError, checkBaseUrl, main } from "../typescript/checkToken.ts";
 
 const JUP = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
 const T = { maxRiskScore: 25, blockMint: true, blockFreeze: true, maxTop10Pct: 80 };
@@ -58,6 +58,75 @@ test("critic H2: capped 429 is marked capped; other mint rejected", async () => 
     mode = "other";
     await assert.rejects(fetchCheck(JUP, "", base, "my-bot"), CheckError);
   } finally {
+    srv.close();
+  }
+});
+
+const PARITY = JSON.parse(readFileSync(new URL("./fixtures/parity_corpus.json", import.meta.url), "utf8"));
+const LOOSE = { maxRiskScore: 101, blockMint: false, blockFreeze: false, maxTop10Pct: 101 };
+
+test("critic N1/N5: shared incomplete rule, same corpus as the module and gate.py", () => {
+  for (const c of PARITY) {
+    if (c.expect === "complete") assert.doesNotThrow(() => evaluate(c.body, LOOSE), c.name);
+    else assert.throws(() => evaluate(c.body, LOOSE), CheckError, c.name);
+  }
+});
+
+test("critic N1: fresh pump.fun body with own holder data passes at 60", () => {
+  const b = PARITY[0].body;
+  assert.equal(b.sources.holder_data, "http_400");
+  assert.equal(evaluate(b, { ...LOOSE, maxRiskScore: 60 }).passed, true);
+});
+
+test("critic N5: redirect refused", async () => {
+  const srv = createServer((_req, res) => {
+    res.writeHead(302, { Location: "http://127.0.0.1:9/v1/check/x" });
+    res.end();
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  try {
+    const base = `http://127.0.0.1:${(srv.address() as any).port}`;
+    await assert.rejects(fetchCheck(JUP, "", base, "my-bot"), (e: any) => e instanceof CheckError && /redirect/.test(e.message));
+  } finally {
+    srv.close();
+  }
+});
+
+test("critic N5: strict base_url", () => {
+  for (const bad of ["http://evil.example", "https://u@mtm.invalid", "https://mtm.invalid/x", "https://mtm.invalid?x=1",
+    "file:///etc/passwd", "https://mtm.invalid#f", "ftp://mtm.invalid"]) {
+    assert.throws(() => checkBaseUrl(bad), (e: any) => e instanceof CheckError && /base_url/.test(e.message), bad);
+  }
+  assert.equal(checkBaseUrl("https://mindthemint.com/"), "https://mindthemint.com");
+  assert.equal(checkBaseUrl("http://127.0.0.1:8080"), "http://127.0.0.1:8080");
+});
+
+test("critic N5: evaluate throws only CheckError", () => {
+  for (const top of ["abc", Number.NaN, -1]) {
+    const p = pass();
+    p.heuristics.top10_holder_pct = top;
+    assert.throws(() => evaluate(p, T), CheckError);
+  }
+  assert.throws(() => evaluate(null as any, T), CheckError);
+});
+
+test("critic N9: MTM_API_KEY is read", async () => {
+  const saved = { ...process.env };
+  const srv = createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ...pass(), seenKey: req.headers["x-api-key"] }));
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const log = console.log;
+  try {
+    delete process.env.MINDTHEMINT_API_KEY;
+    process.env.MTM_API_KEY = "test-key-not-real";
+    console.log = () => {};
+    const code = await main([JUP, "--base-url", `http://127.0.0.1:${(srv.address() as any).port}`]);
+    assert.equal(code, 0);
+  } finally {
+    console.log = log;
+    process.env = saved;
     srv.close();
   }
 });

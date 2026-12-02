@@ -44,10 +44,15 @@ When a cap is reached the API answers `429` with `Retry-After`, the header
 The full rules are at
 [mindthemint.com/docs#free-tier](https://mindthemint.com/docs#free-tier).
 
-Treat a `429`, a timeout, or an incomplete answer (any `sources` value that is
-not `ok`, a flag ending in `_UNAVAILABLE`, or an authority that was not
-checked) as "check unavailable" and skip the trade. The filter below does this
-for you and exits 1.
+Treat a `429`, a timeout, or an incomplete answer as "check unavailable" and
+skip the trade. An answer is incomplete when `solana_rpc` or `market_data` in
+`sources` is not `ok` (or missing), when another source is not `ok`, when a flag
+ends in `_UNAVAILABLE` or is malformed, when an authority was not checked, or
+when `holder_clustering.status` is `unchecked`. One exception: `holder_data` is
+an optional third-party holder report, so it may be down when Mind the Mint's
+own holder data is present (`data.holders_source` starts with `solana_rpc`).
+The filter below, the pre-buy module and the docs snippet all use this same
+rule. The filter does this for you and exits 1.
 
 ### Free API key
 
@@ -58,7 +63,7 @@ for you and exits 1.
 2. Export it in your shell. Do not commit the key.
 
 ```bash
-export MINDTHEMINT_API_KEY="your_trial_key"
+export MTM_API_KEY="YOUR_API_KEY"   # MINDTHEMINT_API_KEY is still read too
 ```
 
 ## Run the filter
@@ -137,6 +142,13 @@ sample on 2 December 2026 (keyed path, well-known mints), first checks took
 1 s. Some brand new mints can still hit the 10 s timeout and be skipped. Lower
 `timeout` and `budget` only if your entries cannot wait, and expect more skips.
 
+How often brand new coins are skipped as incomplete: on 20 saved live answers
+for pump.fun coins under 6 minutes old (28 November 2026, re-scored with the
+current scorer), 3 of 20 (15%) were incomplete and would be skipped. In all 3,
+every visible holder account was the bonding curve, so there were no wallet
+holders to assess yet. The other 17 were complete. This sample is small and
+does not include timeouts, so measure your own skip rate in your logs.
+
 ### Any other bot
 
 Call the filter before you send a swap. Trade only when the process exits 0.
@@ -149,7 +161,7 @@ from check_token import CheckError, fetch_check, evaluate
 
 mint = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
 try:
-    payload = fetch_check(mint, os.environ.get("MINDTHEMINT_API_KEY", ""),
+    payload = fetch_check(mint, os.environ.get("MTM_API_KEY", ""),
                           integration="your-project-name")  # put your own project name
     decision = evaluate(payload)
 except CheckError as exc:
@@ -168,7 +180,7 @@ import { fetchCheck, evaluate } from "./checkToken.ts";
 
 let decision;
 try {
-  const payload = await fetchCheck(mint, process.env.MINDTHEMINT_API_KEY ?? "", undefined, "your-project-name");
+  const payload = await fetchCheck(mint, process.env.MTM_API_KEY ?? "", undefined, "your-project-name");
   decision = evaluate(payload, { maxRiskScore: 25, blockMint: true, blockFreeze: true, maxTop10Pct: 80 });
 } catch (err) {
   console.log("skip trade, check unavailable:", (err as Error).message);

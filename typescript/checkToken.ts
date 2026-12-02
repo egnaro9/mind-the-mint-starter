@@ -20,21 +20,61 @@ export class CheckError extends Error {
   }
 }
 
-/** Why a 200 body is not a full check. Treat any reason as "check unavailable", never as a pass. */
-export function incompleteReasons(payload: Record<string, unknown>): string[] {
+/**
+ * Why a 200 body is not a full check. Treat any reason as "check unavailable", never as a pass.
+ * Same rule as the pre-buy module and gate.py. "holder_data" is the optional third-party holder
+ * report: it is not required when Mind the Mint's own holder data is present.
+ */
+export function incompleteReasons(payload: unknown): string[] {
+  if (!isObj(payload)) return ["not a JSON object"];
+  const data = isObj(payload.data) ? payload.data : {};
+  const own = String(data.holders_source ?? "").startsWith("solana_rpc");
   const out: string[] = [];
-  const sources = payload.sources as Record<string, unknown> | null | undefined;
-  if (!sources || typeof sources !== "object" || Object.keys(sources).length === 0) out.push("sources missing");
-  else for (const [k, v] of Object.entries(sources)) if (v !== "ok") out.push(`${k} ${String(v)}`);
+  const sources = payload.sources;
+  if (!isObj(sources) || Object.keys(sources).length === 0) out.push("sources missing");
+  else {
+    for (const [k, v] of Object.entries(sources))
+      if (v !== "ok" && !(k === "holder_data" && own)) out.push(`${k} ${String(v)}`);
+    for (const k of ["solana_rpc", "market_data"]) if (!(k in sources)) out.push(`${k} missing`);
+  }
   const flags = payload.flags;
   if (!Array.isArray(flags)) out.push("flags missing");
   else
-    for (const f of flags)
-      if (f && typeof f === "object" && String((f as Record<string, unknown>).code ?? "").endsWith("_UNAVAILABLE"))
-        out.push(String((f as Record<string, unknown>).code));
-  const h = (payload.heuristics as Record<string, unknown> | null) || {};
-  if (h.mint_authority_active == null || h.freeze_authority_active == null) out.push("authority not checked");
+    for (const f of flags) {
+      const code = isObj(f) ? f.code : undefined;
+      if (typeof code !== "string") out.push("flag malformed");
+      else if (code.toUpperCase().endsWith("_UNAVAILABLE")) out.push(code);
+    }
+  const h = isObj(payload.heuristics) ? payload.heuristics : {};
+  if (typeof h.mint_authority_active !== "boolean" || typeof h.freeze_authority_active !== "boolean")
+    out.push("authority not checked");
+  const hc = payload.holder_clustering;
+  if (hc != null && (!isObj(hc) || hc.status === "unchecked")) out.push("holder clustering unchecked");
   return out;
+}
+
+function isObj(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** https://host[:port] only (http only for local testing). Throws CheckError otherwise. */
+export function checkBaseUrl(baseUrl: string): string {
+  const raw = String(baseUrl ?? "").replace(/\/+$/, "");
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new CheckError(null, "base_url is not a valid URL");
+  }
+  if (u.username || u.password || raw.split("//")[1]?.split("/")[0]?.includes("@"))
+    throw new CheckError(null, "base_url must not contain user info");
+  if ((u.pathname && u.pathname !== "/") || u.search || u.hash || /[?#]/.test(raw))
+    throw new CheckError(null, "base_url must be scheme://host[:port] only");
+  if ((u.protocol === "https:" && u.hostname) || (u.protocol === "http:" && LOCAL_HOSTS.has(u.hostname)))
+    return `${u.protocol}//${u.host}`;
+  throw new CheckError(null, "base_url must be https (http only for 127.0.0.1, ::1 or localhost)");
 }
 
 export type Thresholds = {
@@ -78,17 +118,19 @@ export async function fetchCheck(
   baseUrl = BASE,
   integration = "",
 ): Promise<Record<string, unknown>> {
-  const url = `${baseUrl.replace(/\/$/, "")}/v1/check/${mint}`;
+  const url = `${checkBaseUrl(baseUrl)}/v1/check/${mint}`;
   const headers: Record<string, string> = { Accept: "application/json" };
   if (apiKey) headers["X-API-Key"] = apiKey;
   else if (integration) headers["X-MTM-Integration"] = integration;
   let res: Response;
   try {
-    res = await fetch(url, { headers });
+    res = await fetch(url, { headers, redirect: "manual" });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new CheckError(null, `could not reach Mind the Mint: ${reason}`);
   }
+  if ((res.status >= 300 && res.status < 400) || res.type === "opaqueredirect")
+    throw new CheckError(res.status || null, "redirect refused: the check URL must answer directly");
   const body = await res.text();
   if (!res.ok) {
     const capped = res.status === 429 && (res.headers.get("X-MTM-Free-Tier") === "capped" || body.includes("free_tier_capped"));
@@ -100,12 +142,22 @@ export async function fetchCheck(
   } catch {
     throw new CheckError(null, "bad response from Mind the Mint");
   }
-  if (!payload || payload.mint !== mint) throw new CheckError(null, "check unavailable: response is not for this mint");
+  if (!isObj(payload) || payload.mint !== mint) throw new CheckError(null, "check unavailable: response is not for this mint");
   return payload;
 }
 
-/** Throws CheckError when the body is incomplete or the score is not a number: do not trade on it. */
+/** Throws CheckError (never another error) when the body is unusable: do not trade on it. */
 export function evaluate(payload: Record<string, unknown>, thresholds: Thresholds): Decision {
+  try {
+    return evaluateInner(payload, thresholds);
+  } catch (err) {
+    if (err instanceof CheckError) throw err;
+    throw new CheckError(null, `check unavailable: malformed response (${err instanceof Error ? err.name : "error"})`);
+  }
+}
+
+function evaluateInner(payload: Record<string, unknown>, thresholds: Thresholds): Decision {
+  if (!isObj(payload)) throw new CheckError(null, "check unavailable: response is not a JSON object");
   const raw = payload.risk_score;
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || raw > 100) {
     throw new CheckError(null, "check unavailable: risk_score is not a number from 0 to 100");
@@ -117,7 +169,9 @@ export function evaluate(payload: Record<string, unknown>, thresholds: Threshold
   const mintActive = (heuristics.mint_authority_active as boolean | null | undefined) ?? null;
   const freezeActive = (heuristics.freeze_authority_active as boolean | null | undefined) ?? null;
   const rawTop10 = heuristics.top10_holder_pct;
-  const top10 = rawTop10 == null ? null : Number(rawTop10);
+  if (rawTop10 != null && (typeof rawTop10 !== "number" || !Number.isFinite(rawTop10) || rawTop10 < 0 || rawTop10 > 100))
+    throw new CheckError(null, "check unavailable: top10_holder_pct is not a number from 0 to 100");
+  const top10 = rawTop10 == null ? null : rawTop10;
   const reasons: string[] = [];
   if (score >= thresholds.maxRiskScore) {
     reasons.push(`risk_score ${score} is at or above max ${thresholds.maxRiskScore}`);
@@ -193,7 +247,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (typeof values.fixture === "string") {
     payload = JSON.parse(readFileSync(values.fixture, "utf8")) as Record<string, unknown>;
   } else {
-    const apiKey = (process.env.MINDTHEMINT_API_KEY || "").trim();
+    const apiKey = (process.env.MTM_API_KEY || process.env.MINDTHEMINT_API_KEY || "").trim();
     const integration = (process.env.MINDTHEMINT_INTEGRATION || "").trim();
     if (!mint) {
       console.error("error: mint is required unless --fixture is set");
@@ -201,7 +255,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     }
     if (!apiKey && !integration) {
       console.error(
-        "error: missing MINDTHEMINT_API_KEY (or set MINDTHEMINT_INTEGRATION for the capped free tier). " +
+        "error: missing MTM_API_KEY (or set MINDTHEMINT_INTEGRATION for the capped free tier). " +
           "Get a free 100-check trial key at " +
           "https://mindthemint.com/docs (POST /v1/trial-key) or inside a web check on " +
           "https://mindthemint.com.",
@@ -214,7 +268,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       const exc = err instanceof CheckError ? err : new CheckError(null, err instanceof Error ? err.message : String(err));
       let hint = "";
       if (exc.status === 401 || exc.status === 402) {
-        hint = " Check MINDTHEMINT_API_KEY, or get a free trial key at https://mindthemint.com/docs.";
+        hint = " Check MTM_API_KEY, or get a free trial key at https://mindthemint.com/docs.";
       } else if (exc.status === 429) {
         hint = exc.capped
           ? " The free tier daily cap was reached. Do not trade unchecked: retry after the reset or use an API key."

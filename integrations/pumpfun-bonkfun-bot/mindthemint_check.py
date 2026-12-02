@@ -22,9 +22,18 @@ When the check cannot answer, it raises CheckUnavailable and the bot's own
   required: false                 the coin goes through with no check (fail open).
 "Cannot answer" means: timeout, network error, any non 200 status, the free tier
 cap (429, logged loudly with the reset time), a malformed body, a response for a
-different mint, or INCOMPLETE DATA (any source not "ok", a *_UNAVAILABLE flag,
-mint or freeze authority not checked, holder clustering unchecked). An incomplete
-response is never treated as a pass.
+different mint, or INCOMPLETE DATA (solana_rpc or market_data not "ok" or missing,
+any other source not "ok", a *_UNAVAILABLE or malformed flag, mint or freeze
+authority not checked, holder clustering unchecked). An incomplete response is
+never treated as a pass. One exception: "holder_data" is the optional third-party
+holder report and may be down when Mind the Mint's own holder data is present
+(data.holders_source starts with "solana_rpc"). gate.py and the starter clients
+use the same rule.
+
+Skip rate on brand new coins: on 20 saved live answers for pump.fun coins under 6
+minutes old (28 Nov 2026, re-scored with the current scorer), 3 (15%) were
+incomplete, all because every visible holder was the bonding curve. Timeouts are
+extra. Watch your own logs.
 
 The score is a heuristic risk screen, not financial advice and not a buy signal.
 """
@@ -57,7 +66,7 @@ except ImportError:  # standalone use and tests outside the bot tree
 
     CheckContext = Any  # type: ignore[misc,assignment]
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 log = logging.getLogger("mindthemint_check")
 
@@ -95,6 +104,21 @@ def _check_base_url(base_url: Any) -> str:
     raise ValueError("base_url must be https (http is allowed only for 127.0.0.1, ::1 or localhost testing)")
 
 
+# One shared rule for "incomplete data" (also in gate.py and both starter clients; keep them in step).
+# Required sources: every key in "sources" must be "ok", and solana_rpc and market_data must be there.
+# One exception: "holder_data" is the optional third-party holder report. It is not required when Mind
+# the Mint's own holder data is present (data.holders_source starts with "solana_rpc"). If our own
+# holder data is missing, the server also adds HOLDER_DATA_UNAVAILABLE, which is incomplete anyway.
+REQUIRED_SOURCES = ("solana_rpc", "market_data")
+OPTIONAL_SOURCE = "holder_data"
+
+
+def _own_holder_data(data: dict[str, Any]) -> bool:
+    d = data.get("data")
+    src = d.get("holders_source") if isinstance(d, dict) else None
+    return isinstance(src, str) and src.startswith("solana_rpc")
+
+
 def incomplete_reasons(data: dict[str, Any]) -> list[str]:
     """Why a 200 body is not a complete answer. Empty list means complete."""
     bad: list[str] = []
@@ -102,18 +126,27 @@ def incomplete_reasons(data: dict[str, Any]) -> list[str]:
     if not isinstance(sources, dict) or not sources:
         bad.append("sources missing")
     else:
-        bad += [f"source {_clean_flag(k).lower()} not ok" for k, v in sources.items() if v != "ok"]
+        own = _own_holder_data(data)
+        for k, v in sources.items():
+            if v != "ok" and not (k == OPTIONAL_SOURCE and own):
+                bad.append(f"source {_clean_flag(k).lower()} not ok")
+        bad += [f"source {k} missing" for k in REQUIRED_SOURCES if k not in sources]
     flags = data.get("flags")
     if not isinstance(flags, list):
         bad.append("flags missing")
     else:
-        bad += [_clean_flag(f.get("code")) for f in flags
-                if isinstance(f, dict) and str(f.get("code", "")).upper().endswith("_UNAVAILABLE")]
+        for f in flags:
+            code = f.get("code") if isinstance(f, dict) else None
+            if not isinstance(code, str):
+                bad.append("flag malformed")
+            elif code.upper().endswith("_UNAVAILABLE"):
+                bad.append(_clean_flag(code))
     h = data.get("heuristics")
-    if not isinstance(h, dict) or h.get("mint_authority_active") is None or h.get("freeze_authority_active") is None:
+    if (not isinstance(h, dict) or not isinstance(h.get("mint_authority_active"), bool)
+            or not isinstance(h.get("freeze_authority_active"), bool)):
         bad.append("authority not checked")
     hc = data.get("holder_clustering")
-    if isinstance(hc, dict) and hc.get("status") == "unchecked":
+    if hc is not None and (not isinstance(hc, dict) or hc.get("status") == "unchecked"):
         bad.append("holder clustering unchecked")
     return bad
 
