@@ -107,8 +107,8 @@ class FakeResponse:
         self._body = body
         self.status = status
 
-    def read(self) -> bytes:
-        return self._body
+    def read(self, n: int = -1) -> bytes:
+        return self._body if n < 0 else self._body[:n]
 
     def __enter__(self):
         return self
@@ -126,11 +126,11 @@ def urlopen_ok(payload):
     return opener
 
 
-def urlopen_http(status: int, payload):
+def urlopen_http(status: int, payload, headers=None):
     raw = json.dumps(payload).encode()
 
     def opener(req, timeout=None):
-        raise urllib.error.HTTPError(req.full_url, status, "error", None, io.BytesIO(raw))
+        raise urllib.error.HTTPError(req.full_url, status, "error", headers or {}, io.BytesIO(raw))
 
     return opener
 
@@ -278,18 +278,75 @@ class FetchAndCliTests(unittest.TestCase):
         self.assertIn("HTTP 429", err.getvalue())
         self.assertIn("slow down", err.getvalue())
 
-    def test_http_402_on_check_without_valid_key(self):
-        # Live GET /v1/check/{mint} returns 402 for a missing or unknown key, not 401.
-        opener = urlopen_http(402, {
-            "detail": "Unknown API key. The API requires a prepaid API key with credits."
-        })
-        with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
+    def test_http_402_on_check_without_key(self):
+        # Live GET /v1/check/{mint} returns 402 when no key is sent and no integration name.
+        opener = urlopen_http(402, {"detail": "The API requires a prepaid API key with credits."})
+        with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_INTEGRATION="my-bot"), clear=True):
             with mock.patch("urllib.request.urlopen", opener):
                 with mock.patch("sys.stderr", new=io.StringIO()) as err:
                     code = ct.main([JUP])
         self.assertEqual(code, 1)
         self.assertIn("HTTP 402", err.getvalue())
+
+    def test_critic_l12_unknown_key_is_401(self):
+        # Live GET /v1/check/{mint} returns 401 for an unknown key (critic L12), not 402.
+        opener = urlopen_http(401, {"detail": "Unknown API key."})
+        with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):
+            with mock.patch("urllib.request.urlopen", opener):
+                with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                    code = ct.main([JUP])
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 401", err.getvalue())
         self.assertIn("Unknown API key", err.getvalue())
+
+    def _cli(self, payload, **env):
+        env = _clean_env(**(env or {"MINDTHEMINT_INTEGRATION": "my-bot"}))
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch("urllib.request.urlopen", urlopen_ok(payload)):
+                with mock.patch("sys.stdout", new=io.StringIO()) as out, mock.patch("sys.stderr", new=io.StringIO()) as err:
+                    code = ct.main([JUP])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_critic_h1_degraded_body_is_not_a_pass(self):
+        d = json.loads((ROOT / "tests" / "fixtures" / "degraded_body.json").read_text())
+        d["mint"] = JUP
+        code, out, err = self._cli(d)
+        self.assertEqual(code, 1)
+        self.assertNotIn("PASS", out)
+        self.assertIn("incomplete data", err)
+
+    def test_critic_h1_each_incomplete_signal(self):
+        for over in (
+            {"sources": {"market_data": "error"}},
+            {"sources": {"holder_data": "skipped"}},
+            {"heuristics": {"mint_authority_active": None}},
+            {"flags": [{"code": "HOLDER_DATA_UNAVAILABLE", "points": 0}]},
+        ):
+            with self.subTest(over=over):
+                with self.assertRaises(ct.CheckError):
+                    ct.evaluate(sample(risk_score=5, **over))
+                self.assertEqual(self._cli(sample(risk_score=5, **over))[0], 1)
+
+    def test_critic_score_types(self):
+        self.assertFalse(ct.evaluate(sample(risk_score=85.0))["passed"])
+        self.assertTrue(ct.evaluate(sample(risk_score=24.9))["passed"])
+        for bad in ("85", None, True, 150, float("nan")):
+            with self.subTest(bad=bad), self.assertRaises(ct.CheckError):
+                ct.evaluate(sample(risk_score=bad))
+
+    def test_other_mint_is_not_a_pass(self):
+        self.assertEqual(self._cli(sample(risk_score=5, mint="DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"))[0], 1)
+
+    def test_critic_h2_capped_429_is_named(self):
+        opener = urlopen_http(429, {"detail": "Free tier: daily cap reached.", "error": "free_tier_capped", "cap": "global_day"},
+                              headers={"X-MTM-Free-Tier": "capped", "Retry-After": "60"})
+        with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_INTEGRATION="my-bot"), clear=True):
+            with mock.patch("urllib.request.urlopen", opener):
+                with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                    code = ct.main([JUP])
+        self.assertEqual(code, 1)
+        self.assertIn("daily cap was reached", err.getvalue())
+        self.assertIn("Do not trade unchecked", err.getvalue())
 
     def test_cli_pass_and_block_with_mocked_http(self):
         with mock.patch.dict(os.environ, _clean_env(MINDTHEMINT_API_KEY="test-key-not-real"), clear=True):

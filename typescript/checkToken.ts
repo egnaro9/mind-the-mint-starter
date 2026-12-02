@@ -12,10 +12,29 @@ export const MAX_TOP10 = 80.0;
 
 export class CheckError extends Error {
   status: number | null;
-  constructor(status: number | null, message: string) {
+  capped: boolean;
+  constructor(status: number | null, message: string, capped = false) {
     super(message);
     this.status = status;
+    this.capped = capped;
   }
+}
+
+/** Why a 200 body is not a full check. Treat any reason as "check unavailable", never as a pass. */
+export function incompleteReasons(payload: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const sources = payload.sources as Record<string, unknown> | null | undefined;
+  if (!sources || typeof sources !== "object" || Object.keys(sources).length === 0) out.push("sources missing");
+  else for (const [k, v] of Object.entries(sources)) if (v !== "ok") out.push(`${k} ${String(v)}`);
+  const flags = payload.flags;
+  if (!Array.isArray(flags)) out.push("flags missing");
+  else
+    for (const f of flags)
+      if (f && typeof f === "object" && String((f as Record<string, unknown>).code ?? "").endsWith("_UNAVAILABLE"))
+        out.push(String((f as Record<string, unknown>).code));
+  const h = (payload.heuristics as Record<string, unknown> | null) || {};
+  if (h.mint_authority_active == null || h.freeze_authority_active == null) out.push("authority not checked");
+  return out;
 }
 
 export type Thresholds = {
@@ -71,13 +90,30 @@ export async function fetchCheck(
     throw new CheckError(null, `could not reach Mind the Mint: ${reason}`);
   }
   const body = await res.text();
-  if (!res.ok) throw new CheckError(res.status, detail(body));
-  return JSON.parse(body) as Record<string, unknown>;
+  if (!res.ok) {
+    const capped = res.status === 429 && (res.headers.get("X-MTM-Free-Tier") === "capped" || body.includes("free_tier_capped"));
+    throw new CheckError(res.status, detail(body), capped);
+  }
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(body) as Record<string, unknown>;
+  } catch {
+    throw new CheckError(null, "bad response from Mind the Mint");
+  }
+  if (!payload || payload.mint !== mint) throw new CheckError(null, "check unavailable: response is not for this mint");
+  return payload;
 }
 
+/** Throws CheckError when the body is incomplete or the score is not a number: do not trade on it. */
 export function evaluate(payload: Record<string, unknown>, thresholds: Thresholds): Decision {
+  const raw = payload.risk_score;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || raw > 100) {
+    throw new CheckError(null, "check unavailable: risk_score is not a number from 0 to 100");
+  }
+  const missing = incompleteReasons(payload);
+  if (missing.length) throw new CheckError(null, `check unavailable: incomplete data (${missing.slice(0, 4).join(", ")})`);
   const heuristics = (payload.heuristics as Record<string, unknown>) || {};
-  const score = Number(payload.risk_score);
+  const score = raw;
   const mintActive = (heuristics.mint_authority_active as boolean | null | undefined) ?? null;
   const freezeActive = (heuristics.freeze_authority_active as boolean | null | undefined) ?? null;
   const rawTop10 = heuristics.top10_holder_pct;
@@ -180,14 +216,22 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       if (exc.status === 401 || exc.status === 402) {
         hint = " Check MINDTHEMINT_API_KEY, or get a free trial key at https://mindthemint.com/docs.";
       } else if (exc.status === 429) {
-        hint = " The API asked you to slow down. Retry in a little while.";
+        hint = exc.capped
+          ? " The free tier daily cap was reached. Do not trade unchecked: retry after the reset or use an API key."
+          : " The API asked you to slow down. Retry in a little while.";
       }
       const status = exc.status != null ? `HTTP ${exc.status} ` : "";
       console.error(`error: ${status}${exc.message}${hint}`);
       return 1;
     }
   }
-  const decision = evaluate(payload, { maxRiskScore, blockMint, blockFreeze, maxTop10Pct });
+  let decision: Decision;
+  try {
+    decision = evaluate(payload, { maxRiskScore, blockMint, blockFreeze, maxTop10Pct });
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}. Treat the token as not checked.`);
+    return 1;
+  }
   console.log(formatDecision(decision, maxRiskScore, maxTop10Pct));
   return decision.passed ? 0 : 2;
 }

@@ -8,16 +8,18 @@ This is a heuristic screen, not financial advice, and not a buy or sell signal.
 
 ## Free options
 
-Website checks at [mindthemint.com](https://mindthemint.com) stay free and
-unlimited, with no signup. The HTTP API has two free ways in.
+Website checks at [mindthemint.com](https://mindthemint.com) stay free, with no
+signup. The HTTP API has two free ways in.
 
 ### Open-source project? No key needed
 
-Name your project in a header and the API checks for free, within a per network
-and per day cap. No signup, nothing to store.
+Name your project in a header and the API checks for free, with no signup and
+nothing to store. The free checks are capped per network and per day, and there
+is one daily total shared by every keyless caller. When a cap is reached your
+check is unavailable until the reset, so plan for it (see below).
 
 ```bash
-export MINDTHEMINT_INTEGRATION="your-project-name"
+export MINDTHEMINT_INTEGRATION="your-project-name"   # put your own project name
 python python/check_token.py JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN
 ```
 
@@ -28,11 +30,24 @@ curl -s -H "X-MTM-Integration: your-project-name" \
   https://mindthemint.com/v1/check/JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN
 ```
 
-The name is 3 to 40 characters: lowercase letters, digits, dot, dash or
-underscore. When the cap is reached the API answers `429` with a `Retry-After`
-header. The caps and the full rules are at
-[mindthemint.com/docs#free-tier](https://mindthemint.com/docs#free-tier). If an API key
-is set, the key is used instead and the free tier is not.
+The name is 3 to 40 characters: letters, digits, dot, dash or underscore,
+starting with a letter or digit. Uppercase is lowercased (`MyBot` is counted as
+`mybot`). Placeholder names such as `your-project-name` are refused with `400`,
+so put your own. If an API key is set, the key is used instead and the free
+tier is not.
+
+Free responses carry the same score and flags as a paid call; the `summary` is
+the short rules sentence. Successful responses carry
+`X-MTM-Free-Checks-Left-Today`, the checks left today for your own network.
+When a cap is reached the API answers `429` with `Retry-After`, the header
+`X-MTM-Free-Tier: capped`, and a JSON body with `"error": "free_tier_capped"`.
+The full rules are at
+[mindthemint.com/docs#free-tier](https://mindthemint.com/docs#free-tier).
+
+Treat a `429`, a timeout, or an incomplete answer (any `sources` value that is
+not `ok`, a flag ending in `_UNAVAILABLE`, or an authority that was not
+checked) as "check unavailable" and skip the trade. The filter below does this
+for you and exits 1.
 
 ### Free API key
 
@@ -73,7 +88,7 @@ python python/check_token.py --fixture tests/fixtures/jup_pass.json
 |------|---------|
 | 0 | Token passed your thresholds |
 | 2 | Token was blocked |
-| 1 | Error (no key and no integration name, HTTP 400/401/402/429, or a network failure) |
+| 1 | Check unavailable: no key and no integration name, HTTP 400/401/402/429, a network failure, incomplete data, or an answer for another mint. Do not trade |
 
 ### Thresholds
 
@@ -101,30 +116,45 @@ next to your `bots/` folder and add it to your bot YAML:
 filters:
   checks:
     - module: mindthemint_check:MindTheMintCheck
+      required: true       # skip the buy when the check is unavailable
       max_risk_score: 60   # skip at or above this score
-      timeout: 6.0         # seconds, under the budget
-      budget: 7.0          # a first check of a new mint can take a few seconds
+      timeout: 10.0        # seconds; a first check of a new mint can take several seconds
+      budget: 11.0         # keep above timeout
 ```
 
-Lower `timeout` and `budget` if your entries cannot wait. The check then fails
-open more often on brand new mints.
-
 It skips a coin when the score is at or above `max_risk_score` and gives the
-top flags as the reason. It fails open: if the API is slow or down, the coin is
-not blocked. Set `MTM_API_KEY` to use a key instead of the free tier.
+top flags as the reason. When the check is unavailable (timeout, error, a free
+tier cap, or incomplete data) it raises, and the bot's own `required` setting
+decides: `required: true` (the default for this check) skips the buy,
+`required: false` lets the coin through unchecked. Choose `required: false`
+only if you accept buying unchecked coins. When a free tier cap is reached the
+module logs one ERROR line with the reset time and stops calling the API until
+then. Set `MTM_API_KEY` to use a key instead of the free tier.
+
+The first check of a mint takes longer than a repeat check. In a 30-check
+sample on 2 December 2026 (keyed path, well-known mints), first checks took
+3.2 s median and 7.8 s at p95, with a slowest of 9.8 s; repeats took about
+1 s. Some brand new mints can still hit the 10 s timeout and be skipped. Lower
+`timeout` and `budget` only if your entries cannot wait, and expect more skips.
 
 ### Any other bot
 
-Call the filter before you send a swap. Skip the trade when the process exits 2
-(or when `decision["passed"]` is false).
+Call the filter before you send a swap. Trade only when the process exits 0.
+Exit 2 means blocked, exit 1 means the check was unavailable. In code, both
+functions raise `CheckError` when the check is unavailable or incomplete.
 
 ```python
 import os
-from check_token import fetch_check, evaluate
+from check_token import CheckError, fetch_check, evaluate
 
 mint = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
-payload = fetch_check(mint, os.environ["MINDTHEMINT_API_KEY"])
-decision = evaluate(payload)
+try:
+    payload = fetch_check(mint, os.environ.get("MINDTHEMINT_API_KEY", ""),
+                          integration="your-project-name")  # put your own project name
+    decision = evaluate(payload)
+except CheckError as exc:
+    print("skip trade, check unavailable:", exc.message)
+    raise SystemExit(1)
 if not decision["passed"]:
     print("skip trade:", "; ".join(decision["reasons"]))
     raise SystemExit(2)
@@ -136,13 +166,14 @@ Same idea in TypeScript:
 ```ts
 import { fetchCheck, evaluate } from "./checkToken.ts";
 
-const payload = await fetchCheck(mint, process.env.MINDTHEMINT_API_KEY!);
-const decision = evaluate(payload, {
-  maxRiskScore: 25,
-  blockMint: true,
-  blockFreeze: true,
-  maxTop10Pct: 80,
-});
+let decision;
+try {
+  const payload = await fetchCheck(mint, process.env.MINDTHEMINT_API_KEY ?? "", undefined, "your-project-name");
+  decision = evaluate(payload, { maxRiskScore: 25, blockMint: true, blockFreeze: true, maxTop10Pct: 80 });
+} catch (err) {
+  console.log("skip trade, check unavailable:", (err as Error).message);
+  process.exit(1);
+}
 if (!decision.passed) {
   console.log("skip trade:", decision.reasons.join("; "));
   process.exit(2);
@@ -151,13 +182,15 @@ if (!decision.passed) {
 
 ## API contract
 
-Verified from the live docs at [mindthemint.com/docs](https://mindthemint.com/docs),
-`/openapi.json`, and a real JUP check captured on 27 November 2026.
+From [mindthemint.com/docs](https://mindthemint.com/docs) and `/openapi.json`. The
+keyed check and its response shape were checked against a real JUP check on
+27 November 2026.
 
 - Check: `GET https://mindthemint.com/v1/check/{mint}`
 - Auth header: `X-API-Key: YOUR_API_KEY` (Authorization Bearer is not accepted)
 - Keyless open-source tier: `X-MTM-Integration: your-project-name` (or the
-  User-Agent token `mtm-integration/your-project-name`), capped per network and per day
+  User-Agent token `mtm-integration/your-project-name`), capped per network and
+  per day, with one daily total shared by all keyless callers
 - Trial key: `POST https://mindthemint.com/v1/trial-key`
 - Credits: `GET https://mindthemint.com/v1/credits` (also requires `X-API-Key`)
 
@@ -170,12 +203,16 @@ A successful check returns JSON with `mint`, `symbol`, `name`, `risk_score`
 
 Error bodies use FastAPI's `{"detail": "..."}` shape:
 
-- `402 Payment Required` on `/v1/check/{mint}` when the key is missing or unknown
-  and no integration name is sent (an unknown key never falls back to the free tier)
-- `400 Bad Request` when the integration name is not valid, or the header and
-  User-Agent names disagree
-- `401 Unauthorized` when `/v1/credits` is called without `X-API-Key`
-- `429 Too Many Requests` when a client is asked to slow down, or a free tier cap is reached (with `Retry-After`)
+- `402 Payment Required` on `/v1/check/{mint}` when no key and no integration
+  name is sent
+- `401 Unauthorized` on `/v1/check/{mint}` when the key is unknown or revoked (an
+  unknown key never falls back to the free tier), and on `/v1/credits` without
+  `X-API-Key`
+- `400 Bad Request` when the integration name is not valid or is a placeholder,
+  or the header and User-Agent names disagree
+- `429 Too Many Requests` when a client is asked to slow down, or a free tier
+  cap is reached (`Retry-After`, `X-MTM-Free-Tier: capped`, and
+  `"error": "free_tier_capped"` in the body)
 - `422` when the mint path parameter is the wrong length
 
 ## Captured dry-run output
@@ -216,6 +253,7 @@ BLOCKED  JUP (JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN)
 
 ```bash
 python -m unittest tests.test_check_token -v
+node --experimental-strip-types --test tests/checkToken.test.ts
 ```
 
 ## License

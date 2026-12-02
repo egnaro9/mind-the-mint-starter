@@ -5,9 +5,10 @@ Save this file next to your bots/ folder and list it under filters.checks:
     filters:
       checks:
         - module: mindthemint_check:MindTheMintCheck
+          required: true         # skip the buy when the check is unavailable (default)
           max_risk_score: 60     # skip coins scoring at or above this (0 to 100)
-          timeout: 6.0           # seconds; keep it under the entry budget
-          budget: 7.0            # a first check of a new mint can take a few seconds
+          timeout: 10.0          # seconds; a first check of a new mint can take several seconds
+          budget: 11.0           # keep above timeout
 
 Auth, in this order:
   1. MTM_API_KEY in the environment (or api_key_env pointing at another variable):
@@ -15,9 +16,15 @@ Auth, in this order:
   2. No key: the capped free tier for open-source integrations, sent with
      X-MTM-Integration: <integration> (default "pumpfun-bonkfun-bot").
 
-Fail open: if Mind the Mint is slow, down, rate limited, out of credits, or returns
-something unexpected, the coin is let through and a warning is logged. The bot is
-never blocked by this check unless you set fail_open: false.
+When the check cannot answer, it raises CheckUnavailable and the bot's own
+`required` setting decides:
+  required: true  (default here)  the coin is skipped ("could not decide").
+  required: false                 the coin goes through with no check (fail open).
+"Cannot answer" means: timeout, network error, any non 200 status, the free tier
+cap (429, logged loudly with the reset time), a malformed body, a response for a
+different mint, or INCOMPLETE DATA (any source not "ok", a *_UNAVAILABLE flag,
+mint or freeze authority not checked, holder clustering unchecked). An incomplete
+response is never treated as a pass.
 
 The score is a heuristic risk screen, not financial advice and not a buy signal.
 """
@@ -25,10 +32,15 @@ The score is a heuristic risk screen, not financial advice and not a buy signal.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
 import os
 import re
+import time
+from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -45,7 +57,7 @@ except ImportError:  # standalone use and tests outside the bot tree
 
     CheckContext = Any  # type: ignore[misc,assignment]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 log = logging.getLogger("mindthemint_check")
 
@@ -53,6 +65,9 @@ _DEFAULT_BASE = "https://mindthemint.com"
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,39}$")
 _FLAG_RE = re.compile(r"[^A-Z0-9_]")
 _B58 = set("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_MAX_BODY = 1_000_000
+_MAX_COOLDOWN = 86_400
 
 
 def _clean_flag(code: Any) -> str:
@@ -60,39 +75,86 @@ def _clean_flag(code: Any) -> str:
     return _FLAG_RE.sub("", str(code).upper())[:40] or "FLAG"
 
 
+def _check_base_url(base_url: Any) -> str:
+    raw = str(base_url).rstrip("/")
+    try:
+        parts = urlsplit(raw)
+        host = parts.hostname or ""
+        port = parts.port  # raises on a bad port
+    except ValueError:
+        raise ValueError("base_url is not a valid URL") from None
+    del port
+    if parts.username or parts.password or "@" in parts.netloc:
+        raise ValueError("base_url must not contain user info")
+    if parts.query or parts.fragment or parts.path not in ("",):
+        raise ValueError("base_url must be scheme://host[:port] only")
+    if parts.scheme == "https" and host:
+        return raw
+    if parts.scheme == "http" and host in _LOCAL_HOSTS:
+        return raw
+    raise ValueError("base_url must be https (http is allowed only for 127.0.0.1, ::1 or localhost testing)")
+
+
+def incomplete_reasons(data: dict[str, Any]) -> list[str]:
+    """Why a 200 body is not a complete answer. Empty list means complete."""
+    bad: list[str] = []
+    sources = data.get("sources")
+    if not isinstance(sources, dict) or not sources:
+        bad.append("sources missing")
+    else:
+        bad += [f"source {_clean_flag(k).lower()} not ok" for k, v in sources.items() if v != "ok"]
+    flags = data.get("flags")
+    if not isinstance(flags, list):
+        bad.append("flags missing")
+    else:
+        bad += [_clean_flag(f.get("code")) for f in flags
+                if isinstance(f, dict) and str(f.get("code", "")).upper().endswith("_UNAVAILABLE")]
+    h = data.get("heuristics")
+    if not isinstance(h, dict) or h.get("mint_authority_active") is None or h.get("freeze_authority_active") is None:
+        bad.append("authority not checked")
+    hc = data.get("holder_clustering")
+    if isinstance(hc, dict) and hc.get("status") == "unchecked":
+        bad.append("holder clustering unchecked")
+    return bad
+
+
 class MindTheMintCheck(PreBuyCheck):
     """Skip a coin when its Mind the Mint risk score is at or above `max_risk_score`."""
 
     name = "mindthemint"
     reads_chain = True  # makes a network call, so it runs once, just before the buy
-    required_by_default = False
+    required_by_default = True  # an unavailable check skips the buy unless the YAML says required: false
 
     def __init__(
         self,
         max_risk_score: int = 60,
-        timeout: float = 6.0,
+        timeout: float = 10.0,
         api_key_env: str = "MTM_API_KEY",
         integration: str = "pumpfun-bonkfun-bot",
         base_url: str = _DEFAULT_BASE,
-        fail_open: bool = True,
         max_flags_in_reason: int = 4,
+        **removed: Any,
     ) -> None:
+        if "fail_open" in removed:
+            raise ValueError("fail_open was removed in 0.2.0: use the bot's required: false to let coins through "
+                             "when the check is unavailable (required: true, the default, skips them)")
+        if removed:
+            raise ValueError(f"unknown option(s): {', '.join(sorted(removed))}")
         if isinstance(max_risk_score, bool) or not isinstance(max_risk_score, int) or not 1 <= max_risk_score <= 100:
             raise ValueError(f"max_risk_score must be a whole number from 1 to 100, not {max_risk_score!r}")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0.1 <= timeout <= 30:
             raise ValueError(f"timeout must be seconds between 0.1 and 30, not {timeout!r}")
         if not _NAME_RE.fullmatch(str(integration)):
             raise ValueError("integration must be 3 to 40 chars: lowercase letters, digits, dot, dash, underscore")
-        if not str(base_url).startswith(("https://", "http://127.0.0.1", "http://localhost")):
-            raise ValueError("base_url must be https (http is allowed only for localhost testing)")
         self.max_risk = max_risk_score
         self.timeout = float(timeout)
         self.api_key_env = api_key_env
         self.integration = integration
-        self.base_url = str(base_url).rstrip("/")
-        self.fail_open = bool(fail_open)
+        self.base_url = _check_base_url(base_url)
         self.max_flags = max(0, int(max_flags_in_reason))
         self.last_result: dict[str, Any] | None = None  # for logging or tests; never holds the key
+        self._capped_until = 0.0  # monotonic time; free tier cap cooldown
+        self._capped_label = ""
 
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json", "User-Agent": f"mindthemint-check/{__version__}"}
@@ -104,46 +166,84 @@ class MindTheMintCheck(PreBuyCheck):
             headers["User-Agent"] += f" mtm-integration/{self.integration}"
         return headers
 
+    def _note_cap(self, retry_after: Any, body: Any) -> str:
+        try:
+            wait = int(float(retry_after))
+        except (TypeError, ValueError):
+            wait = 60
+        wait = min(max(wait, 1), _MAX_COOLDOWN)
+        self._capped_until = time.monotonic() + wait
+        cap = body.get("cap") if isinstance(body, dict) else None
+        cap = re.sub(r"[^a-z_]", "", str(cap or "unknown"))[:40]
+        until = datetime.fromtimestamp(time.time() + wait, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        self._capped_label = f"free tier cap reached ({cap}) until {until}"
+        log.error(
+            "mindthemint: %s. The check is unavailable until then: with required: true (default) buys are "
+            "SKIPPED, with required: false coins go through UNCHECKED. Set MTM_API_KEY for more volume.",
+            self._capped_label,
+        )
+        return self._capped_label
+
     async def fetch(self, mint: str) -> dict[str, Any]:
-        """One check. Raises CheckUnavailable on anything but a well-formed 200."""
+        """One check. Raises CheckUnavailable unless it gets a complete 200 answer for this mint."""
         if not (32 <= len(mint) <= 48) or not set(mint) <= _B58:
             raise CheckUnavailable("not a base58 mint")
+        if time.monotonic() < self._capped_until:
+            raise CheckUnavailable(self._capped_label)
         url = f"{self.base_url}/v1/check/{mint}"
         timeout = aiohttp.ClientTimeout(total=self.timeout)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.get(url, headers=self._headers(), allow_redirects=False) as res:
+                    if res.content_length is not None and res.content_length > _MAX_BODY:
+                        raise CheckUnavailable("response too large")
+                    raw = await res.content.read(_MAX_BODY + 1)
+                    if len(raw) > _MAX_BODY:
+                        raise CheckUnavailable("response too large")
+                    if res.status == 429:
+                        body = None
+                        try:
+                            body = json.loads(raw)
+                        except ValueError:
+                            pass
+                        if res.headers.get("X-MTM-Free-Tier") == "capped" or (
+                            isinstance(body, dict) and body.get("error") == "free_tier_capped"
+                        ):
+                            raise CheckUnavailable(self._note_cap(res.headers.get("Retry-After"), body))
+                        raise CheckUnavailable("HTTP 429 rate limited")
                     if res.status != 200:
                         raise CheckUnavailable(f"HTTP {res.status}")
-                    if res.content_length is not None and res.content_length > 1_000_000:
-                        raise CheckUnavailable("response too large")
-                    data = await res.json(content_type=None)
+                    try:
+                        data = json.loads(raw)
+                    except ValueError:
+                        raise CheckUnavailable("response is not JSON") from None
         except CheckUnavailable:
             raise
         except (asyncio.TimeoutError, TimeoutError):
-            raise CheckUnavailable("timeout") from None
+            raise CheckUnavailable(f"timeout after {self.timeout:g}s") from None
         except Exception as exc:  # noqa: BLE001
             raise CheckUnavailable(type(exc).__name__) from None
         return self.validate(data, mint)
 
     @staticmethod
     def validate(data: Any, mint: str | None = None) -> dict[str, Any]:
-        """Accept only a JSON object with an integer risk_score from 0 to 100, for the mint we asked about."""
-        score = data.get("risk_score") if isinstance(data, dict) else None
-        if isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 100:
+        """Accept only a complete answer: a finite risk_score 0 to 100, for this mint, with every source ok."""
+        if not isinstance(data, dict):
             raise CheckUnavailable("unexpected response")
+        score = data.get("risk_score")
+        if (isinstance(score, bool) or not isinstance(score, (int, float))
+                or not math.isfinite(score) or not 0 <= score <= 100):
+            raise CheckUnavailable("unexpected risk_score")
         if mint is not None and data.get("mint") != mint:
             raise CheckUnavailable("response is for a different mint")
+        bad = incomplete_reasons(data)
+        if bad:
+            raise CheckUnavailable("incomplete data: " + ", ".join(bad[:6]))
         return data
 
     def decide(self, data: Any, mint: str | None = None) -> str | None:
-        """Offline decision on a response body, exactly as check() makes it (fail open on a bad body)."""
-        try:
-            return self.reason_for(self.validate(data, mint))
-        except CheckUnavailable:
-            if self.fail_open:
-                return None
-            raise
+        """Offline decision on a response body, as check() makes it. Raises CheckUnavailable on an unusable body."""
+        return self.reason_for(self.validate(data, mint))
 
     def reason_for(self, data: dict[str, Any]) -> str | None:
         score = data["risk_score"]
@@ -154,28 +254,29 @@ class MindTheMintCheck(PreBuyCheck):
         for f in flags[: self.max_flags]:
             if isinstance(f, dict):
                 pts = f.get("points")
-                pts_s = f" +{int(pts)}" if isinstance(pts, (int, float)) and not isinstance(pts, bool) else ""
+                pts_s = (f" +{int(pts)}" if isinstance(pts, (int, float)) and not isinstance(pts, bool)
+                         and math.isfinite(pts) else "")
                 parts.append(f"{_clean_flag(f.get('code'))}{pts_s}")
         version = str(data.get("scorer_version") or "")[:40]
         version = re.sub(r"[^A-Za-z0-9./_-]", "", version)
         why = ", ".join(parts) if parts else "no flags listed"
-        return f"risk {score}/100 at or above {self.max_risk} ({why}) [{version or 'unknown scorer'}]"
+        shown = int(score) if float(score).is_integer() else round(float(score), 1)
+        return f"risk {shown}/100 at or above {self.max_risk} ({why}) [{version or 'unknown scorer'}]"
 
     async def check(self, coin: Any, ctx: CheckContext) -> str | None:  # noqa: ARG002
         mint = str(getattr(coin, "mint", "") or "")
+        self.last_result = None
         try:
             data = await asyncio.wait_for(self.fetch(mint), timeout=self.timeout + 0.25)
-        except (CheckUnavailable, asyncio.TimeoutError, TimeoutError) as exc:
-            self.last_result = None
-            if self.fail_open:
-                log.warning("mindthemint: check unavailable (%s); letting the coin through", exc or "timeout")
-                return None
-            raise CheckUnavailable(str(exc) or "timeout") from None
-        except Exception as exc:  # noqa: BLE001  # never stop the trader
-            self.last_result = None
-            if self.fail_open:
-                log.warning("mindthemint: check failed (%s); letting the coin through", type(exc).__name__)
-                return None
+        except CheckUnavailable as exc:
+            if not str(exc).startswith("free tier cap reached"):
+                log.warning("mindthemint: check unavailable (%s)", exc)
+            raise
+        except (asyncio.TimeoutError, TimeoutError):
+            log.warning("mindthemint: check unavailable (timeout after %ss)", self.timeout)
+            raise CheckUnavailable(f"timeout after {self.timeout:g}s") from None
+        except Exception as exc:  # noqa: BLE001
+            log.warning("mindthemint: check unavailable (%s)", type(exc).__name__)
             raise CheckUnavailable(type(exc).__name__) from None
         self.last_result = {"risk_score": data["risk_score"], "scorer_version": data.get("scorer_version")}
         return self.reason_for(data)

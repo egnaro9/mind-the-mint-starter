@@ -2,7 +2,7 @@
 """Pre-trade Solana filter: GET /v1/check/{mint} with X-API-Key, or keyless as a named open-source integration. Exit 0 pass, 2 blocked."""
 from __future__ import annotations
 
-import argparse, json, os, sys, urllib.error, urllib.request
+import argparse, json, math, os, sys, urllib.error, urllib.request
 from pathlib import Path
 
 BASE, MAX_SCORE, MAX_TOP10 = "https://mindthemint.com", 25, 80.0
@@ -21,6 +21,24 @@ def _detail(body):
         return "; ".join(i.get("msg") if isinstance(i, dict) else str(i) for i in detail)
     return str(detail)
 
+def incomplete_reasons(payload):
+    """Why a 200 body is not a full check. Treat any reason as "check unavailable", never as a pass."""
+    out = []
+    sources = payload.get("sources")
+    if not isinstance(sources, dict) or not sources:
+        out.append("sources missing")
+    else:
+        out += [f"{k} {v}" for k, v in sources.items() if v != "ok"]
+    flags = payload.get("flags")
+    if not isinstance(flags, list):
+        out.append("flags missing")
+    else:
+        out += [f.get("code") for f in flags if isinstance(f, dict) and str(f.get("code", "")).endswith("_UNAVAILABLE")]
+    h = payload.get("heuristics") if isinstance(payload.get("heuristics"), dict) else {}
+    if h.get("mint_authority_active") is None or h.get("freeze_authority_active") is None:
+        out.append("authority not checked")
+    return out
+
 def fetch_check(mint, api_key, base_url=BASE, integration=None):
     """With api_key, a paid or trial check. Without it, integration names your project for the capped free tier."""
     headers = {"Accept": "application/json"}
@@ -31,15 +49,31 @@ def fetch_check(mint, api_key, base_url=BASE, integration=None):
     req = urllib.request.Request(f"{base_url.rstrip('/')}/v1/check/{mint}", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=60) as res:
-            return json.loads(res.read().decode())
+            payload = json.loads(res.read(1_000_000).decode())
     except urllib.error.HTTPError as exc:
-        raise CheckError(exc.code, _detail(exc.read().decode(errors="replace"))) from exc
+        raw = exc.read(65_536).decode(errors="replace")
+        err = CheckError(exc.code, _detail(raw))
+        err.capped = exc.code == 429 and ((exc.headers or {}).get("X-MTM-Free-Tier") == "capped" or "free_tier_capped" in raw)
+        raise err from exc
     except urllib.error.URLError as exc:
         raise CheckError(None, f"could not reach Mind the Mint: {exc.reason}") from exc
+    except (ValueError, OSError) as exc:
+        raise CheckError(None, f"bad response from Mind the Mint: {type(exc).__name__}") from exc
+    if not isinstance(payload, dict) or payload.get("mint") != mint:
+        raise CheckError(None, "check unavailable: response is not for this mint")
+    return payload
 
 def evaluate(payload, max_risk_score=MAX_SCORE, block_mint=True, block_freeze=True, max_top10_pct=MAX_TOP10):
+    """Raises CheckError when the body is incomplete or the score is not a number: do not trade on it."""
+    raw = payload.get("risk_score")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) or not 0 <= raw <= 100:
+        raise CheckError(None, "check unavailable: risk_score is not a number from 0 to 100")
+    missing = incomplete_reasons(payload)
+    if missing:
+        raise CheckError(None, "check unavailable: incomplete data (" + ", ".join(missing[:4]) + ")")
     h = payload.get("heuristics") or {}
-    score, mint_a, freeze_a = int(payload["risk_score"]), h.get("mint_authority_active"), h.get("freeze_authority_active")
+    score = int(raw) if float(raw).is_integer() else raw
+    mint_a, freeze_a = h.get("mint_authority_active"), h.get("freeze_authority_active")
     top10 = None if h.get("top10_holder_pct") is None else float(h["top10_holder_pct"])
     reasons = []
     if score >= max_risk_score:
@@ -115,12 +149,16 @@ def main(argv=None):
             if exc.status in {401, 402}:
                 hint = " Check MINDTHEMINT_API_KEY, or get a free trial key at https://mindthemint.com/docs."
             elif exc.status == 429:
-                hint = (" The free tier limit was reached. Retry later or use an API key." if not key
-                        else " The API asked you to slow down. Retry in a little while.")
+                hint = (" The free tier daily cap was reached. Do not trade unchecked: retry after the reset or use an API key."
+                        if getattr(exc, "capped", False) else " The API asked you to slow down. Retry in a little while.")
             status = f"HTTP {exc.status} " if exc.status is not None else ""
             print(f"error: {status}{exc.message}{hint}", file=sys.stderr)
             return 1
-    d = evaluate(payload, a.max_risk_score, not a.allow_mint_authority, not a.allow_freeze_authority, a.max_top10_pct)
+    try:
+        d = evaluate(payload, a.max_risk_score, not a.allow_mint_authority, not a.allow_freeze_authority, a.max_top10_pct)
+    except CheckError as exc:
+        print(f"error: {exc.message}. Treat the token as not checked.", file=sys.stderr)
+        return 1
     print(format_decision(d, a.max_risk_score, a.max_top10_pct))
     return 0 if d["passed"] else 2
 
