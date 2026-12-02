@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { evaluate, fetchCheck, CheckError, checkBaseUrl, main } from "../typescript/checkToken.ts";
+import { evaluate, fetchCheck, CheckError, checkBaseUrl, main, incompleteReasons } from "../typescript/checkToken.ts";
 
 const JUP = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
 const T = { maxRiskScore: 25, blockMint: true, blockFreeze: true, maxTop10Pct: 80 };
@@ -129,4 +129,17 @@ test("critic N9: MTM_API_KEY is read", async () => {
     process.env = saved;
     srv.close();
   }
+});
+
+test("critic R3 L4: holders_source as an array or object is not own holder data (same as Python)", () => {
+  const base = PARITY[0].body;
+  assert.equal(base.sources.holder_data, "http_400");
+  for (const hs of [["solana_rpc_getTokenLargestAccounts"], [["solana_rpc"]], { solana_rpc: true }]) {
+    const b = structuredClone(base);
+    b.data = { ...b.data, holders_source: hs };
+    assert.deepEqual(incompleteReasons(b), ["holder_data http_400"], JSON.stringify(hs));
+    assert.throws(() => evaluate(b, LOOSE), CheckError, JSON.stringify(hs));
+  }
+  const ok = structuredClone(base);
+  assert.deepEqual(incompleteReasons(ok), [], "string solana_rpc label still counts");
 });

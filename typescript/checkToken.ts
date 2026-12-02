@@ -28,7 +28,8 @@ export class CheckError extends Error {
 export function incompleteReasons(payload: unknown): string[] {
   if (!isObj(payload)) return ["not a JSON object"];
   const data = isObj(payload.data) ? payload.data : {};
-  const own = String(data.holders_source ?? "").startsWith("solana_rpc");
+  // Only a string label counts (an array or object never does), exactly like the Python clients.
+  const own = typeof data.holders_source === "string" && data.holders_source.startsWith("solana_rpc");
   const out: string[] = [];
   const sources = payload.sources;
   if (!isObj(sources) || Object.keys(sources).length === 0) out.push("sources missing");

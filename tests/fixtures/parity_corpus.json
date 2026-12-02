@@ -3830,5 +3830,484 @@
     "change_summary": null
    }
   }
+ },
+ {
+  "name": "holder report http_400, holders_source is a JSON array of a solana_rpc label",
+  "expect": "incomplete",
+  "body": {
+   "mint": "2PK99c6XEHh2XxaEcBfKQ9hvycbyexG3y8mGN9Wgpump",
+   "symbol": "DOGE PAID",
+   "name": "DOGE PAID",
+   "risk_score": 37,
+   "risk_level": "medium",
+   "score_interpretation": "0 = fewer on-chain/market risk signals, 100 = more risk signals. This is a heuristic screen, not financial advice and not a buy signal.",
+   "flags": [
+    {
+     "code": "MINT_AUTHORITY_REVOKED",
+     "severity": "info",
+     "points": 0,
+     "detail": "Mint authority is null; supply cannot be increased via the mint authority."
+    },
+    {
+     "code": "FREEZE_AUTHORITY_REVOKED",
+     "severity": "info",
+     "points": 0,
+     "detail": "Freeze authority is null; holders cannot be frozen via the freeze authority."
+    },
+    {
+     "code": "SUPPLY_IN_BONDING_CURVE",
+     "severity": "info",
+     "points": 0,
+     "detail": "46.94% of reported supply is in pump.fun bonding curve account(s) and was excluded from the top-10 wallet figure. Unsold bonding-curve inventory is not the same as a wallet that can dump, but it does mean most of the supply has not reached ordinary holders."
+    },
+    {
+     "code": "TOP10_HOLDER_CONCENTRATION",
+     "severity": "medium",
+     "points": 4,
+     "detail": "Top 10 non-pool wallets hold 53.06% of reported supply. Identified pool, bonding-curve, and LP accounts are excluded. High concentration lets a few wallets dump or control liquidity."
+    },
+    {
+     "code": "LIQUIDITY_UNKNOWN_OR_ZERO",
+     "severity": "high",
+     "points": 18,
+     "detail": "Found 1 trading pair(s) in public market data but no positive USD liquidity was reported (common on very new pump.fun bonding-curve listings)."
+    },
+    {
+     "code": "PRIMARY_PAIR_AGE",
+     "severity": "high",
+     "points": 15,
+     "detail": "Primary (highest-liquidity) pair is about 0.01 hours old. Very new pairs have little trading history and are easier to rug."
+    },
+    {
+     "code": "LP_LOCK_UNKNOWN",
+     "severity": "info",
+     "points": 0,
+     "detail": "LP lock/burn status could not be determined from free sources used in this check."
+    },
+    {
+     "code": "TOKEN_2022_PROGRAM",
+     "severity": "info",
+     "points": 0,
+     "detail": "Mint is owned by the Token-2022 program. Extensions are inspected separately."
+    },
+    {
+     "code": "HOLDER_CLUSTERING_UNVERIFIED",
+     "severity": "medium",
+     "points": 0,
+     "detail": "Could not verify who holds the supply. This token is not presented as low risk."
+    }
+   ],
+   "heuristics": {
+    "mint_authority_active": false,
+    "freeze_authority_active": false,
+    "top10_holder_pct": 53.058677045773806,
+    "pool_or_curve_pct": 46.9413229542262,
+    "liquidity_usd": null,
+    "pair_age_hours": 0.013344433254665798,
+    "lp_locked_pct": null,
+    "token_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "dangerous_extensions": []
+   },
+   "data": {
+    "mint_authority": null,
+    "freeze_authority": null,
+    "supply_raw": "2000000000000000",
+    "supply_ui": "2000000000",
+    "decimals": 6,
+    "token_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "extensions": [
+     {
+      "extension": "metadataPointer",
+      "state": {
+       "authority": null,
+       "metadataAddress": "2PK99c6XEHh2XxaEcBfKQ9hvycbyexG3y8mGN9Wgpump"
+      }
+     },
+     {
+      "extension": "tokenMetadata",
+      "state": {
+       "additionalMetadata": [],
+       "mint": "2PK99c6XEHh2XxaEcBfKQ9hvycbyexG3y8mGN9Wgpump",
+       "name": "DOGE PAID",
+       "symbol": "DOGE PAID",
+       "updateAuthority": null,
+       "uri": "https://ipfs.io/ipfs/QmRnBCGX1ZW6XDyvGfF11j75Z2tuY4itT9vzvB7Vt5bcPy"
+      }
+     }
+    ],
+    "top10_holder_pct": 53.058677045773806,
+    "top10_including_pools_pct": 100.0,
+    "pool_or_curve_pct": 46.9413229542262,
+    "pool_or_curve_label": "pump.fun bonding curve",
+    "concentration_basis": "non_pool_vs_total_supply",
+    "holders_source": [
+     "solana_rpc_getTokenLargestAccounts"
+    ],
+    "holders_error": null,
+    "liquidity_usd": null,
+    "pair_count": 1,
+    "pair_age_hours": 0.013344433254665798,
+    "primary_pair": {
+     "dex": "pumpfun",
+     "pair_address": "tdwh1ikGd4rNgPCwJDJgk3Hqt8EQDHgh2BTutMrVPdG",
+     "price_usd": "0.000007874",
+     "created_at_ms": 1795882755000,
+     "labels": null
+    },
+    "price_usd": 7.874e-06,
+    "lp_locked_pct": null,
+    "external_risk_score_normalised": null,
+    "external_risk_signals": []
+   },
+   "sources": {
+    "solana_rpc": "ok",
+    "market_data": "ok",
+    "holder_data": "http_400"
+   },
+   "checked_at": "2026-11-28T16:20:17.583102+00:00",
+   "payment": {
+    "gating": "showcase",
+    "charged": false
+   },
+   "summary": "Risk score 37 of 100 (medium). Main signals: no measurable liquidity was reported, the trading pair is very new and a few wallets hold much of the supply. Could not verify who holds the supply. This is not a buy signal. The score does not cover the team, social channels, off-chain custody, or later changes to the mint.",
+   "summary_source": "rules",
+   "holder_clustering": {
+    "status": "uncertain",
+    "warning": "Could not verify who holds the supply. This token is not presented as low risk.",
+    "signals": [],
+    "evidence": {
+     "holder_count": 4,
+     "non_lp_count": 3,
+     "nonzero_wallet_count": 1
+    }
+   },
+   "score_history": {
+    "previous_score": null,
+    "previous_risk_level": null,
+    "previous_checked_at": null,
+    "change": null,
+    "change_summary": null
+   }
+  }
+ },
+ {
+  "name": "holder report http_400, holders_source is a nested array",
+  "expect": "incomplete",
+  "body": {
+   "mint": "2PK99c6XEHh2XxaEcBfKQ9hvycbyexG3y8mGN9Wgpump",
+   "symbol": "DOGE PAID",
+   "name": "DOGE PAID",
+   "risk_score": 37,
+   "risk_level": "medium",
+   "score_interpretation": "0 = fewer on-chain/market risk signals, 100 = more risk signals. This is a heuristic screen, not financial advice and not a buy signal.",
+   "flags": [
+    {
+     "code": "MINT_AUTHORITY_REVOKED",
+     "severity": "info",
+     "points": 0,
+     "detail": "Mint authority is null; supply cannot be increased via the mint authority."
+    },
+    {
+     "code": "FREEZE_AUTHORITY_REVOKED",
+     "severity": "info",
+     "points": 0,
+     "detail": "Freeze authority is null; holders cannot be frozen via the freeze authority."
+    },
+    {
+     "code": "SUPPLY_IN_BONDING_CURVE",
+     "severity": "info",
+     "points": 0,
+     "detail": "46.94% of reported supply is in pump.fun bonding curve account(s) and was excluded from the top-10 wallet figure. Unsold bonding-curve inventory is not the same as a wallet that can dump, but it does mean most of the supply has not reached ordinary holders."
+    },
+    {
+     "code": "TOP10_HOLDER_CONCENTRATION",
+     "severity": "medium",
+     "points": 4,
+     "detail": "Top 10 non-pool wallets hold 53.06% of reported supply. Identified pool, bonding-curve, and LP accounts are excluded. High concentration lets a few wallets dump or control liquidity."
+    },
+    {
+     "code": "LIQUIDITY_UNKNOWN_OR_ZERO",
+     "severity": "high",
+     "points": 18,
+     "detail": "Found 1 trading pair(s) in public market data but no positive USD liquidity was reported (common on very new pump.fun bonding-curve listings)."
+    },
+    {
+     "code": "PRIMARY_PAIR_AGE",
+     "severity": "high",
+     "points": 15,
+     "detail": "Primary (highest-liquidity) pair is about 0.01 hours old. Very new pairs have little trading history and are easier to rug."
+    },
+    {
+     "code": "LP_LOCK_UNKNOWN",
+     "severity": "info",
+     "points": 0,
+     "detail": "LP lock/burn status could not be determined from free sources used in this check."
+    },
+    {
+     "code": "TOKEN_2022_PROGRAM",
+     "severity": "info",
+     "points": 0,
+     "detail": "Mint is owned by the Token-2022 program. Extensions are inspected separately."
+    },
+    {
+     "code": "HOLDER_CLUSTERING_UNVERIFIED",
+     "severity": "medium",
+     "points": 0,
+     "detail": "Could not verify who holds the supply. This token is not presented as low risk."
+    }
+   ],
+   "heuristics": {
+    "mint_authority_active": false,
+    "freeze_authority_active": false,
+    "top10_holder_pct": 53.058677045773806,
+    "pool_or_curve_pct": 46.9413229542262,
+    "liquidity_usd": null,
+    "pair_age_hours": 0.013344433254665798,
+    "lp_locked_pct": null,
+    "token_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "dangerous_extensions": []
+   },
+   "data": {
+    "mint_authority": null,
+    "freeze_authority": null,
+    "supply_raw": "2000000000000000",
+    "supply_ui": "2000000000",
+    "decimals": 6,
+    "token_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "extensions": [
+     {
+      "extension": "metadataPointer",
+      "state": {
+       "authority": null,
+       "metadataAddress": "2PK99c6XEHh2XxaEcBfKQ9hvycbyexG3y8mGN9Wgpump"
+      }
+     },
+     {
+      "extension": "tokenMetadata",
+      "state": {
+       "additionalMetadata": [],
+       "mint": "2PK99c6XEHh2XxaEcBfKQ9hvycbyexG3y8mGN9Wgpump",
+       "name": "DOGE PAID",
+       "symbol": "DOGE PAID",
+       "updateAuthority": null,
+       "uri": "https://ipfs.io/ipfs/QmRnBCGX1ZW6XDyvGfF11j75Z2tuY4itT9vzvB7Vt5bcPy"
+      }
+     }
+    ],
+    "top10_holder_pct": 53.058677045773806,
+    "top10_including_pools_pct": 100.0,
+    "pool_or_curve_pct": 46.9413229542262,
+    "pool_or_curve_label": "pump.fun bonding curve",
+    "concentration_basis": "non_pool_vs_total_supply",
+    "holders_source": [
+     [
+      "solana_rpc"
+     ]
+    ],
+    "holders_error": null,
+    "liquidity_usd": null,
+    "pair_count": 1,
+    "pair_age_hours": 0.013344433254665798,
+    "primary_pair": {
+     "dex": "pumpfun",
+     "pair_address": "tdwh1ikGd4rNgPCwJDJgk3Hqt8EQDHgh2BTutMrVPdG",
+     "price_usd": "0.000007874",
+     "created_at_ms": 1795882755000,
+     "labels": null
+    },
+    "price_usd": 7.874e-06,
+    "lp_locked_pct": null,
+    "external_risk_score_normalised": null,
+    "external_risk_signals": []
+   },
+   "sources": {
+    "solana_rpc": "ok",
+    "market_data": "ok",
+    "holder_data": "http_400"
+   },
+   "checked_at": "2026-11-28T16:20:17.583102+00:00",
+   "payment": {
+    "gating": "showcase",
+    "charged": false
+   },
+   "summary": "Risk score 37 of 100 (medium). Main signals: no measurable liquidity was reported, the trading pair is very new and a few wallets hold much of the supply. Could not verify who holds the supply. This is not a buy signal. The score does not cover the team, social channels, off-chain custody, or later changes to the mint.",
+   "summary_source": "rules",
+   "holder_clustering": {
+    "status": "uncertain",
+    "warning": "Could not verify who holds the supply. This token is not presented as low risk.",
+    "signals": [],
+    "evidence": {
+     "holder_count": 4,
+     "non_lp_count": 3,
+     "nonzero_wallet_count": 1
+    }
+   },
+   "score_history": {
+    "previous_score": null,
+    "previous_risk_level": null,
+    "previous_checked_at": null,
+    "change": null,
+    "change_summary": null
+   }
+  }
+ },
+ {
+  "name": "holder report http_400, holders_source is an object",
+  "expect": "incomplete",
+  "body": {
+   "mint": "2PK99c6XEHh2XxaEcBfKQ9hvycbyexG3y8mGN9Wgpump",
+   "symbol": "DOGE PAID",
+   "name": "DOGE PAID",
+   "risk_score": 37,
+   "risk_level": "medium",
+   "score_interpretation": "0 = fewer on-chain/market risk signals, 100 = more risk signals. This is a heuristic screen, not financial advice and not a buy signal.",
+   "flags": [
+    {
+     "code": "MINT_AUTHORITY_REVOKED",
+     "severity": "info",
+     "points": 0,
+     "detail": "Mint authority is null; supply cannot be increased via the mint authority."
+    },
+    {
+     "code": "FREEZE_AUTHORITY_REVOKED",
+     "severity": "info",
+     "points": 0,
+     "detail": "Freeze authority is null; holders cannot be frozen via the freeze authority."
+    },
+    {
+     "code": "SUPPLY_IN_BONDING_CURVE",
+     "severity": "info",
+     "points": 0,
+     "detail": "46.94% of reported supply is in pump.fun bonding curve account(s) and was excluded from the top-10 wallet figure. Unsold bonding-curve inventory is not the same as a wallet that can dump, but it does mean most of the supply has not reached ordinary holders."
+    },
+    {
+     "code": "TOP10_HOLDER_CONCENTRATION",
+     "severity": "medium",
+     "points": 4,
+     "detail": "Top 10 non-pool wallets hold 53.06% of reported supply. Identified pool, bonding-curve, and LP accounts are excluded. High concentration lets a few wallets dump or control liquidity."
+    },
+    {
+     "code": "LIQUIDITY_UNKNOWN_OR_ZERO",
+     "severity": "high",
+     "points": 18,
+     "detail": "Found 1 trading pair(s) in public market data but no positive USD liquidity was reported (common on very new pump.fun bonding-curve listings)."
+    },
+    {
+     "code": "PRIMARY_PAIR_AGE",
+     "severity": "high",
+     "points": 15,
+     "detail": "Primary (highest-liquidity) pair is about 0.01 hours old. Very new pairs have little trading history and are easier to rug."
+    },
+    {
+     "code": "LP_LOCK_UNKNOWN",
+     "severity": "info",
+     "points": 0,
+     "detail": "LP lock/burn status could not be determined from free sources used in this check."
+    },
+    {
+     "code": "TOKEN_2022_PROGRAM",
+     "severity": "info",
+     "points": 0,
+     "detail": "Mint is owned by the Token-2022 program. Extensions are inspected separately."
+    },
+    {
+     "code": "HOLDER_CLUSTERING_UNVERIFIED",
+     "severity": "medium",
+     "points": 0,
+     "detail": "Could not verify who holds the supply. This token is not presented as low risk."
+    }
+   ],
+   "heuristics": {
+    "mint_authority_active": false,
+    "freeze_authority_active": false,
+    "top10_holder_pct": 53.058677045773806,
+    "pool_or_curve_pct": 46.9413229542262,
+    "liquidity_usd": null,
+    "pair_age_hours": 0.013344433254665798,
+    "lp_locked_pct": null,
+    "token_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "dangerous_extensions": []
+   },
+   "data": {
+    "mint_authority": null,
+    "freeze_authority": null,
+    "supply_raw": "2000000000000000",
+    "supply_ui": "2000000000",
+    "decimals": 6,
+    "token_program": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    "extensions": [
+     {
+      "extension": "metadataPointer",
+      "state": {
+       "authority": null,
+       "metadataAddress": "2PK99c6XEHh2XxaEcBfKQ9hvycbyexG3y8mGN9Wgpump"
+      }
+     },
+     {
+      "extension": "tokenMetadata",
+      "state": {
+       "additionalMetadata": [],
+       "mint": "2PK99c6XEHh2XxaEcBfKQ9hvycbyexG3y8mGN9Wgpump",
+       "name": "DOGE PAID",
+       "symbol": "DOGE PAID",
+       "updateAuthority": null,
+       "uri": "https://ipfs.io/ipfs/QmRnBCGX1ZW6XDyvGfF11j75Z2tuY4itT9vzvB7Vt5bcPy"
+      }
+     }
+    ],
+    "top10_holder_pct": 53.058677045773806,
+    "top10_including_pools_pct": 100.0,
+    "pool_or_curve_pct": 46.9413229542262,
+    "pool_or_curve_label": "pump.fun bonding curve",
+    "concentration_basis": "non_pool_vs_total_supply",
+    "holders_source": {
+     "solana_rpc": true
+    },
+    "holders_error": null,
+    "liquidity_usd": null,
+    "pair_count": 1,
+    "pair_age_hours": 0.013344433254665798,
+    "primary_pair": {
+     "dex": "pumpfun",
+     "pair_address": "tdwh1ikGd4rNgPCwJDJgk3Hqt8EQDHgh2BTutMrVPdG",
+     "price_usd": "0.000007874",
+     "created_at_ms": 1795882755000,
+     "labels": null
+    },
+    "price_usd": 7.874e-06,
+    "lp_locked_pct": null,
+    "external_risk_score_normalised": null,
+    "external_risk_signals": []
+   },
+   "sources": {
+    "solana_rpc": "ok",
+    "market_data": "ok",
+    "holder_data": "http_400"
+   },
+   "checked_at": "2026-11-28T16:20:17.583102+00:00",
+   "payment": {
+    "gating": "showcase",
+    "charged": false
+   },
+   "summary": "Risk score 37 of 100 (medium). Main signals: no measurable liquidity was reported, the trading pair is very new and a few wallets hold much of the supply. Could not verify who holds the supply. This is not a buy signal. The score does not cover the team, social channels, off-chain custody, or later changes to the mint.",
+   "summary_source": "rules",
+   "holder_clustering": {
+    "status": "uncertain",
+    "warning": "Could not verify who holds the supply. This token is not presented as low risk.",
+    "signals": [],
+    "evidence": {
+     "holder_count": 4,
+     "non_lp_count": 3,
+     "nonzero_wallet_count": 1
+    }
+   },
+   "score_history": {
+    "previous_score": null,
+    "previous_risk_level": null,
+    "previous_checked_at": null,
+    "change": null,
+    "change_summary": null
+   }
+  }
  }
 ]
