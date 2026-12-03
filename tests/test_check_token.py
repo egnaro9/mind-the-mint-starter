@@ -192,6 +192,41 @@ class FetchAndCliTests(unittest.TestCase):
         self.assertIn("heuristics", body)
         self.assertIn("mint_authority_active", body["heuristics"])
 
+    def _capture(self, **kw):
+        captured = {}
+
+        def opener(req, timeout=None):
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            return FakeResponse(json.dumps(sample()).encode())
+
+        with mock.patch("urllib.request.urlopen", opener):
+            ct.fetch_check(JUP, **kw)
+        return captured["headers"]
+
+    def test_keyless_sends_integration_header_only(self):
+        h = self._capture(api_key="", integration="my-bot")
+        self.assertEqual(h.get("x-mtm-integration"), "my-bot")
+        self.assertNotIn("x-api-key", h)
+
+    def test_key_wins_over_integration(self):
+        h = self._capture(api_key="test-key-not-real", integration="my-bot")
+        self.assertEqual(h.get("x-api-key"), "test-key-not-real")
+        self.assertNotIn("x-mtm-integration", h)
+
+    def test_cli_keyless_with_integration_env(self):
+        env = dict(_clean_env(), MINDTHEMINT_INTEGRATION="my-bot")
+        seen = {}
+
+        def fake_fetch(mint, key, base_url=ct.BASE, integration=None):
+            seen.update(key=key, integration=integration)
+            return sample()
+
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(ct, "fetch_check", fake_fetch), \
+                mock.patch("sys.stdout", new=io.StringIO()):
+            code = ct.main([JUP])
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, {"key": "", "integration": "my-bot"})
+
     def test_missing_api_key_error(self):
         with mock.patch.dict(os.environ, _clean_env(), clear=True):
             with mock.patch("sys.stderr", new=io.StringIO()):

@@ -1,0 +1,43 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unit tests
+        run: |
+          set -euo pipefail
+          python -m unittest tests.test_check_token -v 2>&1 | tee unittest.log
+      - name: Dry run against the saved fixture
+        run: |
+          set -euo pipefail
+          python python/check_token.py --fixture tests/fixtures/jup_pass.json
+  typescript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Dry run against the saved fixture
+        working-directory: typescript
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types checkToken.ts --fixture ../tests/fixtures/jup_pass.json

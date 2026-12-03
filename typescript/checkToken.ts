@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Pre-trade Solana filter: GET /v1/check/{mint} with X-API-Key.
+ * Pre-trade Solana filter: GET /v1/check/{mint} with X-API-Key, or keyless as a named open-source integration.
  * Exit 0 if the token passes your thresholds, 2 if it is blocked.
  */
 import { parseArgs } from "node:util";
@@ -53,11 +53,19 @@ function detail(body: string): string {
   }
 }
 
-export async function fetchCheck(mint: string, apiKey: string, baseUrl = BASE): Promise<Record<string, unknown>> {
+export async function fetchCheck(
+  mint: string,
+  apiKey: string,
+  baseUrl = BASE,
+  integration = "",
+): Promise<Record<string, unknown>> {
   const url = `${baseUrl.replace(/\/$/, "")}/v1/check/${mint}`;
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (apiKey) headers["X-API-Key"] = apiKey;
+  else if (integration) headers["X-MTM-Integration"] = integration;
   let res: Response;
   try {
-    res = await fetch(url, { headers: { "X-API-Key": apiKey, Accept: "application/json" } });
+    res = await fetch(url, { headers });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new CheckError(null, `could not reach Mind the Mint: ${reason}`);
@@ -150,20 +158,22 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     payload = JSON.parse(readFileSync(values.fixture, "utf8")) as Record<string, unknown>;
   } else {
     const apiKey = (process.env.MINDTHEMINT_API_KEY || "").trim();
+    const integration = (process.env.MINDTHEMINT_INTEGRATION || "").trim();
     if (!mint) {
       console.error("error: mint is required unless --fixture is set");
       return 1;
     }
-    if (!apiKey) {
+    if (!apiKey && !integration) {
       console.error(
-        "error: missing MINDTHEMINT_API_KEY. Get a free 100-check trial key at " +
+        "error: missing MINDTHEMINT_API_KEY (or set MINDTHEMINT_INTEGRATION for the capped free tier). " +
+          "Get a free 100-check trial key at " +
           "https://mindthemint.com/docs (POST /v1/trial-key) or inside a web check on " +
           "https://mindthemint.com.",
       );
       return 1;
     }
     try {
-      payload = await fetchCheck(mint, apiKey, baseUrl);
+      payload = await fetchCheck(mint, apiKey, baseUrl, integration);
     } catch (err) {
       const exc = err instanceof CheckError ? err : new CheckError(null, err instanceof Error ? err.message : String(err));
       let hint = "";

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-trade Solana filter: GET /v1/check/{mint} with X-API-Key. Exit 0 pass, 2 blocked."""
+"""Pre-trade Solana filter: GET /v1/check/{mint} with X-API-Key, or keyless as a named open-source integration. Exit 0 pass, 2 blocked."""
 from __future__ import annotations
 
 import argparse, json, os, sys, urllib.error, urllib.request
@@ -21,11 +21,14 @@ def _detail(body):
         return "; ".join(i.get("msg") if isinstance(i, dict) else str(i) for i in detail)
     return str(detail)
 
-def fetch_check(mint, api_key, base_url=BASE):
-    req = urllib.request.Request(
-        f"{base_url.rstrip('/')}/v1/check/{mint}",
-        headers={"X-API-Key": api_key, "Accept": "application/json"},
-    )
+def fetch_check(mint, api_key, base_url=BASE, integration=None):
+    """With api_key, a paid or trial check. Without it, integration names your project for the capped free tier."""
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["X-API-Key"] = api_key
+    elif integration:
+        headers["X-MTM-Integration"] = integration
+    req = urllib.request.Request(f"{base_url.rstrip('/')}/v1/check/{mint}", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=60) as res:
             return json.loads(res.read().decode())
@@ -88,26 +91,32 @@ def main(argv=None):
     p.add_argument("--allow-mint-authority", action="store_true", default=not _env_bool("MINDTHEMINT_BLOCK_MINT_AUTHORITY", True))
     p.add_argument("--allow-freeze-authority", action="store_true", default=not _env_bool("MINDTHEMINT_BLOCK_FREEZE_AUTHORITY", True))
     p.add_argument("--base-url", default=os.environ.get("MINDTHEMINT_BASE_URL") or BASE)
+    p.add_argument("--integration", default=os.environ.get("MINDTHEMINT_INTEGRATION") or "",
+                   help="Project name for the keyless free tier, used only when no API key is set")
     p.add_argument("--fixture", help="Saved check JSON (dry run, no API call)")
     a = p.parse_args(argv)
     if a.fixture:
         payload = json.loads(Path(a.fixture).read_text())
     else:
         key = (os.environ.get("MINDTHEMINT_API_KEY") or "").strip()
-        if not a.mint or not key:
-            print("error: missing MINDTHEMINT_API_KEY. Get a free 100-check trial key at "
-                  "https://mindthemint.com/docs (POST /v1/trial-key) or inside a web check on "
-                  "https://mindthemint.com." if not key else "error: mint is required unless --fixture is set",
-                  file=sys.stderr)
+        integration = (a.integration or "").strip()
+        if not a.mint:
+            print("error: mint is required unless --fixture is set", file=sys.stderr)
+            return 1
+        if not key and not integration:
+            print("error: missing MINDTHEMINT_API_KEY (or set MINDTHEMINT_INTEGRATION for the capped free tier). "
+                  "Get a free 100-check trial key at https://mindthemint.com/docs (POST /v1/trial-key) "
+                  "or inside a web check on https://mindthemint.com.", file=sys.stderr)
             return 1
         try:
-            payload = fetch_check(a.mint, key, base_url=a.base_url)
+            payload = fetch_check(a.mint, key, base_url=a.base_url, integration=integration)
         except CheckError as exc:
             hint = ""
             if exc.status in {401, 402}:
                 hint = " Check MINDTHEMINT_API_KEY, or get a free trial key at https://mindthemint.com/docs."
             elif exc.status == 429:
-                hint = " The API asked you to slow down. Retry in a little while."
+                hint = (" The free tier limit was reached. Retry later or use an API key." if not key
+                        else " The API asked you to slow down. Retry in a little while.")
             status = f"HTTP {exc.status} " if exc.status is not None else ""
             print(f"error: {status}{exc.message}{hint}", file=sys.stderr)
             return 1

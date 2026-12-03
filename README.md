@@ -6,14 +6,37 @@ mint against your risk thresholds.
 
 This is a heuristic screen, not financial advice, and not a buy or sell signal.
 
-Suggested GitHub repo name: `mind-the-mint-starter`.
-
-## Get a free API key
+## Free options
 
 Website checks at [mindthemint.com](https://mindthemint.com) stay free and
-unlimited, with no signup. The HTTP API is for bots and needs a key.
+unlimited, with no signup. The HTTP API has two free ways in.
 
-1. Get a free 100-check trial key (one key per network every 30 days):
+### Open-source project? No key needed
+
+Name your project in a header and the API checks for free, within a per network
+and per day cap. No signup, nothing to store.
+
+```bash
+export MINDTHEMINT_INTEGRATION="your-project-name"
+python python/check_token.py JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN
+```
+
+Or with curl:
+
+```bash
+curl -s -H "X-MTM-Integration: your-project-name" \
+  https://mindthemint.com/v1/check/JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN
+```
+
+The name is 3 to 40 characters: lowercase letters, digits, dot, dash or
+underscore. When the cap is reached the API answers `429` with a `Retry-After`
+header. The caps and the full rules are at
+[mindthemint.com/docs#free-tier](https://mindthemint.com/docs#free-tier). If an API key
+is set, the key is used instead and the free tier is not.
+
+### Free API key
+
+1. Get a free 100-check trial key (one key per IP every 30 days):
    - Click **Get free 100-check key** at [mindthemint.com/docs](https://mindthemint.com/docs), or
    - Run a web check on [mindthemint.com](https://mindthemint.com) and issue a key from the API card, or
    - `curl -X POST https://mindthemint.com/v1/trial-key`
@@ -50,7 +73,7 @@ python python/check_token.py --fixture tests/fixtures/jup_pass.json
 |------|---------|
 | 0 | Token passed your thresholds |
 | 2 | Token was blocked |
-| 1 | Error (missing key, HTTP 401/402/429, or a network failure) |
+| 1 | Error (no key and no integration name, HTTP 400/401/402/429, or a network failure) |
 
 ### Thresholds
 
@@ -66,6 +89,31 @@ Defaults match a cautious bot guard. Override with flags or env vars.
 `MINDTHEMINT_BASE_URL` (or `--base-url`) defaults to `https://mindthemint.com`.
 
 ## Wire it into a Solana bot
+
+### pumpfun-bonkfun-bot: drop-in pre-buy check
+
+For bots built on the open-source pumpfun-bonkfun-bot, a ready `PreBuyCheck`
+module plugs into its check pipeline. Copy
+[`integrations/pumpfun-bonkfun-bot/mindthemint_check.py`](integrations/pumpfun-bonkfun-bot/mindthemint_check.py)
+next to your `bots/` folder and add it to your bot YAML:
+
+```yaml
+filters:
+  checks:
+    - module: mindthemint_check:MindTheMintCheck
+      max_risk_score: 60   # skip at or above this score
+      timeout: 6.0         # seconds, under the budget
+      budget: 7.0          # a first check of a new mint can take a few seconds
+```
+
+Lower `timeout` and `budget` if your entries cannot wait. The check then fails
+open more often on brand new mints.
+
+It skips a coin when the score is at or above `max_risk_score` and gives the
+top flags as the reason. It fails open: if the API is slow or down, the coin is
+not blocked. Set `MTM_API_KEY` to use a key instead of the free tier.
+
+### Any other bot
 
 Call the filter before you send a swap. Skip the trade when the process exits 2
 (or when `decision["passed"]` is false).
@@ -107,7 +155,9 @@ Verified from the live docs at [mindthemint.com/docs](https://mindthemint.com/do
 `/openapi.json`, and a real JUP check captured on 27 November 2026.
 
 - Check: `GET https://mindthemint.com/v1/check/{mint}`
-- Auth header: `X-API-Key: YOUR_KEY` (Authorization Bearer is not accepted)
+- Auth header: `X-API-Key: YOUR_API_KEY` (Authorization Bearer is not accepted)
+- Keyless open-source tier: `X-MTM-Integration: your-project-name` (or the
+  User-Agent token `mtm-integration/your-project-name`), capped per network and per day
 - Trial key: `POST https://mindthemint.com/v1/trial-key`
 - Credits: `GET https://mindthemint.com/v1/credits` (also requires `X-API-Key`)
 
@@ -121,8 +171,11 @@ A successful check returns JSON with `mint`, `symbol`, `name`, `risk_score`
 Error bodies use FastAPI's `{"detail": "..."}` shape:
 
 - `402 Payment Required` on `/v1/check/{mint}` when the key is missing or unknown
+  and no integration name is sent (an unknown key never falls back to the free tier)
+- `400 Bad Request` when the integration name is not valid, or the header and
+  User-Agent names disagree
 - `401 Unauthorized` when `/v1/credits` is called without `X-API-Key`
-- `429 Too Many Requests` when a client is asked to slow down
+- `429 Too Many Requests` when a client is asked to slow down, or a free tier cap is reached (with `Retry-After`)
 - `422` when the mint path parameter is the wrong length
 
 ## Captured dry-run output
