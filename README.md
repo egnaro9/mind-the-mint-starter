@@ -142,12 +142,14 @@ sample on 2 December 2026 (keyed path, well-known mints), first checks took
 1 s. Some brand new mints can still hit the 10 s timeout and be skipped. Lower
 `timeout` and `budget` only if your entries cannot wait, and expect more skips.
 
-How often brand new coins are skipped as incomplete: on 20 saved live answers
-for pump.fun coins under 6 minutes old (28 November 2026, re-scored with the
-current scorer), 3 of 20 (15%) were incomplete and would be skipped. In all 3,
-every visible holder account was the bonding curve, so there were no wallet
-holders to assess yet. The other 17 were complete. This sample is small and
-does not include timeouts, so measure your own skip rate in your logs.
+How often brand new coins are skipped as incomplete: about 1 in 6 (5 of 30 checks
+across two samples). On 20 saved live answers for pump.fun coins under 6 minutes
+old (28 November 2026, re-scored with the current scorer), 3 were incomplete. On
+10 live free-tier checks of fresh pump.fun coins under 6 minutes old (3 December
+2026), 2 were incomplete. In all 5, every visible holder account was the bonding
+curve, so there were no wallet holders to assess yet. The other 25 were complete.
+These samples are small and do not include timeouts, so measure your own skip
+rate in your logs.
 
 ### Any other bot
 

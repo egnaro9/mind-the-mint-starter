@@ -30,9 +30,11 @@ holder report and may be down when Mind the Mint's own holder data is present
 (data.holders_source starts with "solana_rpc"). gate.py and the starter clients
 use the same rule.
 
-Skip rate on brand new coins: on 20 saved live answers for pump.fun coins under 6
-minutes old (28 Nov 2026, re-scored with the current scorer), 3 (15%) were
-incomplete, all because every visible holder was the bonding curve. Timeouts are
+Skip rate on brand new coins: about 1 in 6 (5 of 30 checks across two samples).
+On 20 saved live answers for pump.fun coins under 6 minutes old (28 Nov 2026,
+re-scored with the current scorer), 3 were incomplete. On 10 live free-tier
+checks of fresh pump.fun coins under 6 minutes old (3 Dec 2026), 2 were
+incomplete. In all 5, every visible holder was the bonding curve. Timeouts are
 extra. Watch your own logs.
 
 The score is a heuristic risk screen, not financial advice and not a buy signal.
