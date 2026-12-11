@@ -6,6 +6,16 @@ mint against your risk thresholds.
 
 This is a heuristic screen, not financial advice, and not a buy or sell signal.
 
+## New to Solana rug checks?
+
+If you are not sure what the flags mean, the [Solana rug check guide](https://mindthemint.com/solana-rug-check)
+explains each signal in plain English: mint authority, freeze authority, top holder concentration, split or bundled
+supply, liquidity, pair age, LP lock and Token-2022 extensions. It also has a free checker you can use without an
+account, and it says plainly what a score cannot tell you.
+
+The guide links to the [miss/hit ledger](https://mindthemint.com/ledger), which lists the rugs the score missed first.
+Treat a score as one input, not as a verdict.
+
 ## Free options
 
 Website checks at [mindthemint.com](https://mindthemint.com) stay free, with no
